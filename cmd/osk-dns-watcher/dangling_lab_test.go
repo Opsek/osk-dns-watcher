@@ -231,7 +231,7 @@ func dngNegativeTTL(t *testing.T, addr, qname, qtype string) string {
 func dngGoneView(t *testing.T, w *cliLabWorld, expected, name string) []string {
 	t.Helper()
 	return []string{
-		"expected   " + expected,
+		"record     " + expected,
 		"",
 		"now        no such name",
 		"seen at    ns1.dnshost.test. (" + w.n + "11)   TTL " + dngNegativeTTL(t, w.n+"11:53", name, "A"),
@@ -429,7 +429,7 @@ func TestNameServerHostGoneAlert(t *testing.T) {
 	}
 	text, changed = dngLatest(t, svc, w, open)
 	regExpect(t, text, dngHead(":rotating_light: *CRITICAL*", changed, phrase), []string{
-		"expected   corp.test. NS ns3.dnshost.test.",
+		"record     corp.test. NS ns3.dnshost.test.",
 		"",
 		"now        no such name: test. does not delegate dnshost.test.",
 		"seen at    ns.test. (" + w.n + "3)   TTL " + dngNegativeTTL(t, w.n+"3:53", "ns3.dnshost.test.", "A"),

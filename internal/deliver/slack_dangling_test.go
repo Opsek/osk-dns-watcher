@@ -75,7 +75,7 @@ func dngGoneView(expected ...string) []string {
 	for i, e := range expected {
 		prefix := dlvIndent
 		if i == 0 {
-			prefix = "expected   "
+			prefix = "record     "
 		}
 		view = append(view, prefix+e)
 	}
@@ -259,7 +259,7 @@ func TestSlackTextOfTheNameServerHostAlertWhoseDomainIsGone(t *testing.T) {
 	}
 	e := dngEvent(t, alert.EventOpen, r)
 	dngCheck(t, e, dlvFull(":rotating_light: *CRITICAL*"+dlvDot+r.headline, []string{
-		"expected   corp.test. NS ns3.dnshost.test.",
+		"record     corp.test. NS ns3.dnshost.test.",
 		"",
 		"now        no such name: test. does not delegate dnshost.test.",
 		"seen at    ns.test. (10.53.0.3)   TTL 300",
@@ -272,7 +272,7 @@ func TestSlackTextOfTheNameServerHostAlertWhoseDomainIsGone(t *testing.T) {
 // keeps the words of the domain, and so does a line that is not an NS line
 // below it. Another rule keeps its own words.
 func TestSlackTextOfTheNameServerHostAlertOfASubzone(t *testing.T) {
-	const lab, dev, apex = "lab.corp.test. NS ns3.dnshost.test.", "dev.corp.test. NS ns3.dnshost.test.", "corp.test. NS ns3.dnshost.test."
+	const lab, apex = "lab.corp.test. NS ns3.dnshost.test.", "corp.test. NS ns3.dnshost.test."
 	sub := dngRules()[2]
 	sub.headline = "nameserver `ns3.dnshost.test.` of the subzone `lab.corp.test.` does not exist"
 	sub.action = "Replace the nameserver in the NS records of `lab.corp.test.` at your DNS provider now, or restore it: whoever creates it can answer for `lab.corp.test.`."
@@ -283,7 +283,6 @@ func TestSlackTextOfTheNameServerHostAlertOfASubzone(t *testing.T) {
 		lines []string
 	}{
 		{"one subzone", sub, []string{lab}},
-		{"two subzones", sub, []string{lab, dev}},
 		{"a subzone and the domain", dngRules()[2], []string{lab, apex}},
 		{"a name outside the domain", dngRules()[2], []string{"lab.other.test. NS ns3.dnshost.test."}},
 		{"a line that is not an NS line", dngRules()[2], []string{"lab.corp.test. CNAME ns3.dnshost.test."}},
@@ -602,5 +601,57 @@ func TestWebhookMessageOfTheEndOfADanglingAlert(t *testing.T) {
 				t.Errorf("event %q, text:\n%s\nwant event resolve and text:\n%s", got.Event, got.Text, want)
 			}
 		})
+	}
+}
+
+// A host that several subzones name is the host of all of them: the words
+// name each subzone, up to the cap of a list, then the count of the others.
+func TestSlackTextOfTheNameServerHostAlertOfSeveralSubzones(t *testing.T) {
+	const host = " NS ns3.dnshost.test."
+	r := dngRules()[2]
+	for _, c := range []struct {
+		name, noun string
+		owners     []string
+		list       string
+	}{
+		{"two", "subzones", []string{"lab", "dev"}, "`lab.corp.test.`, `dev.corp.test.`"},
+		{"the same one twice", "subzone", []string{"lab", "lab"}, "`lab.corp.test.`"},
+		{"eight", "subzones", []string{"a", "b", "c", "d", "e", "f", "g", "h"},
+			"`a.corp.test.`, `b.corp.test.`, `c.corp.test.`, `d.corp.test.`, `e.corp.test.`, `f.corp.test.` and 2 more"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var lines []string
+			for _, o := range c.owners {
+				lines = append(lines, o+".corp.test."+host)
+			}
+			r.expected = strings.Join(lines, "; ")
+			subject := "nameserver `ns3.dnshost.test.` of the " + c.noun + " " + c.list
+			open := strings.Split(deliver.SlackText(dngEvent(t, alert.EventOpen, r)), "\n")
+			if got, want := open[0], ":rotating_light: *CRITICAL*"+dlvDot+subject+" does not exist"; got != want {
+				t.Errorf("open headline %q, want %q", got, want)
+			}
+			end := strings.Split(deliver.SlackText(dngEvent(t, alert.EventResolve, r)), "\n")
+			if got, want := end[0], ":warning: *CHECK*"+dlvDot+subject+" exists again"; got != want {
+				t.Errorf("end headline %q, want %q", got, want)
+			}
+			want := ":point_right: Replace the nameserver in the NS records of " + c.list + " at your DNS provider now, or restore it: whoever creates it can answer for " + c.list + "."
+			if c.noun == "subzones" {
+				want = ":point_right: Replace the nameserver in the NS records of these subzones at your DNS provider now, or restore it: whoever creates it can answer for them."
+			}
+			if got := open[len(open)-1]; got != want {
+				t.Errorf("action %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The pointing lines of a missing name are not an expected value: the view
+// labels them "record", and the glue alert keeps "expected".
+func TestSlackTextLabelsThePointingLinesOfAMissingName(t *testing.T) {
+	for _, r := range dngRules()[1:4] {
+		view := strings.Split(deliver.SlackText(dngEvent(t, alert.EventOpen, r)), "\n")[3]
+		if want := "record     " + r.expected; view != want {
+			t.Errorf("%s: first view line %q, want %q", r.name, view, want)
+		}
 	}
 }

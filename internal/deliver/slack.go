@@ -183,8 +183,8 @@ var wordings = map[decide.Rule]wording{
 		action:   "If you did not make this change, restore it: senders use MTA-STS to refuse mail servers that are not yours. If you did, run osk-dns-watcher accept.",
 	},
 	decide.RuleZone: {
-		phrase:   "{N} is answered from an unexpected zone",
-		resolved: "{N} is answered from the expected zone again",
+		phrase:   "{NT} is answered from an unexpected zone",
+		resolved: "{NT} is answered from the expected zone again",
 		action:   "If you did not create this zone, check the delegations under {D} at your DNS provider. If you did, add its NS line by hand.",
 		now:      "the expected zone",
 	},
@@ -221,7 +221,7 @@ const resolvedAction = "If you did not make or undo this change yourself, find o
 // subzoneHost is the wording of nameserver-host when only NS lines of a
 // subzone point at the host: the host answers only for that subzone, and its
 // NS records are at the DNS provider of the zone above it, not at the
-// registrar. {D} stands for the subzone.
+// registrar. {D} stands for the subzone, or the list of subzones.
 var subzoneHost = wording{
 	phrase:   "nameserver {N} of the subzone {D} does not exist",
 	resolved: "nameserver {N} of the subzone {D} exists again",
@@ -229,26 +229,50 @@ var subzoneHost = wording{
 	now:      "the name exists again: check that it is yours",
 }
 
-// hostSubzone gives the subzone of a nameserver-host alert whose pointing
+// subzonesHost is the wording of subzoneHost when several subzones point at
+// the host.
+var subzonesHost = wording{
+	phrase:   "nameserver {N} of the subzones {D} does not exist",
+	resolved: "nameserver {N} of the subzones {D} exists again",
+	action:   "Replace the nameserver in the NS records of these subzones at your DNS provider now, or restore it: whoever creates it can answer for them.",
+	now:      subzoneHost.now,
+}
+
+// hostSubzones gives the subzones of a nameserver-host alert whose pointing
 // lines, which Expected holds as "<owner> NS <host>", are all lines of names
-// below the domain: the owner of the first. A line of the domain itself, or
-// one that does not read so, keeps the words of the domain.
-func hostSubzone(a alert.Alert) (dnswire.Name, bool) {
+// below the domain: the owners, once each, in the order of the lines. A line
+// of the domain itself, or one that does not read so, keeps the words of the
+// domain.
+func hostSubzones(a alert.Alert) ([]dnswire.Name, bool) {
 	if a.Rule != decide.RuleNameServerHost {
-		return dnswire.Name{}, false
+		return nil, false
 	}
-	var zone dnswire.Name
-	for i, line := range strings.Split(a.Expected, "; ") {
+	var zones []dnswire.Name
+	for _, line := range strings.Split(a.Expected, "; ") {
 		owner, rest, _ := strings.Cut(line, " ")
 		n, err := dnswire.ParseName(owner)
 		if err != nil || !strings.HasPrefix(rest, "NS ") || n.Equal(a.Check.Domain) || !n.IsSubdomainOf(a.Check.Domain) {
-			return dnswire.Name{}, false
+			return nil, false
 		}
-		if i == 0 {
-			zone = n
+		if !slices.ContainsFunc(zones, n.Equal) {
+			zones = append(zones, n)
 		}
 	}
-	return zone, true
+	return zones, true
+}
+
+// codeList writes the names as code spans, at most maxRecords, then the
+// count of the others.
+func codeList(names []dnswire.Name) string {
+	var spans []string
+	for _, n := range names[:min(len(names), maxRecords)] {
+		spans = append(spans, "`"+Clean(n.Lower().String(), 100)+"`")
+	}
+	list := strings.Join(spans, ", ")
+	if more := len(names) - maxRecords; more > 0 {
+		list += " and " + strconv.Itoa(more) + " more"
+	}
+	return list
 }
 
 // emoji are Slack emoji codes, which keep the text printable ASCII.
@@ -262,6 +286,7 @@ var emoji = map[decide.Severity]string{
 // The fixed words of the view and the times line.
 const (
 	labelExpected = "expected"
+	labelRecord   = "record"
 	labelOr       = "or"
 	labelNow      = "now"
 	labelSeenAt   = "seen at"
@@ -296,8 +321,12 @@ const (
 func SlackText(e alert.Event) string {
 	w := wordings[e.Alert.Rule]
 	k := e.Alert.Check
-	if zone, ok := hostSubzone(e.Alert); ok {
-		w, k.Domain = subzoneHost, zone
+	domains := codeList([]dnswire.Name{k.Domain})
+	if zones, ok := hostSubzones(e.Alert); ok {
+		w, domains = subzoneHost, codeList(zones)
+		if len(zones) > 1 {
+			w = subzonesHost
+		}
 	}
 	if e.Alert.Rule == decide.RuleCheckFailing && e.Alert.Check.Kind == obs.KindCertificates {
 		// The words of a DNS check do not fit a certificate source.
@@ -325,7 +354,7 @@ func SlackText(e alert.Event) string {
 	} else if w.more != "" && len(weakerWords(e.Alert.Value)) > 0 {
 		phrase = w.more
 	}
-	fill := fields(k)
+	fill := fields(k, domains)
 	return compose(headline(e)+dot+fill.Replace(phrase), view(e, w.now), times(e), fill.Replace(action)+pointing)
 }
 
@@ -348,7 +377,7 @@ func assemble(headline string, view []string, times, action string) string {
 
 // fields fills the placeholders of a wording. A Replacer scans only the
 // wording, never what it puts in, so DNS text cannot pose as a placeholder.
-func fields(k obs.Key) *strings.Replacer {
+func fields(k obs.Key, domains string) *strings.Replacer {
 	name := Clean(k.Name.Lower().String(), 100)
 	nameType := name + " " + Clean(k.Type.String(), 20)
 	if k.Kind == obs.KindCertificates {
@@ -356,7 +385,7 @@ func fields(k obs.Key) *strings.Replacer {
 	}
 	return strings.NewReplacer(
 		"{K}", k.Kind.String(),
-		"{D}", "`"+Clean(k.Domain.Lower().String(), 100)+"`",
+		"{D}", domains,
 		"{N}", "`"+name+"`",
 		"{NT}", "`"+nameType+"`")
 }
@@ -467,13 +496,13 @@ func expectedRows(first, text string) []row {
 	return rows
 }
 
-// partLines lists the parts of an Expected text, the first under "expected".
-func partLines(parts []string) []string {
+// partLines lists the parts of an Expected text, the first under first.
+func partLines(first string, parts []string) []string {
 	var rows []row
 	for i, part := range parts {
 		label := ""
 		if i == 0 {
-			label = labelExpected
+			label = first
 		}
 		rows = append(rows, row{label, part})
 	}
@@ -521,11 +550,16 @@ func view(e alert.Event, resolvedNow string) []string {
 	case decide.RuleGlue, decide.RuleAliasTarget, decide.RuleNameServerHost, decide.RuleMailTarget:
 		// Expected holds one part for each host and type that differs, or for each
 		// line that points at the name, joined by "; ". A part may hold " | ", so
-		// it is not split as a record list.
-		return append(partLines(strings.Split(a.Expected, "; ")), seenLines(a)...)
+		// it is not split as a record list. The lines that point at a missing
+		// name are not an expected value, so they have their own label.
+		first := labelExpected
+		if dangling(a.Rule) {
+			first = labelRecord
+		}
+		return append(partLines(first, strings.Split(a.Expected, "; ")), seenLines(a)...)
 	case decide.RuleIssuer:
 		// A part is a CAA line, which may hold "; " inside a quoted value.
-		parts := partLines(splitOutsideQuotes(a.Expected, "; "))
+		parts := partLines(labelExpected, splitOutsideQuotes(a.Expected, "; "))
 		return append(append(parts, ""), nameLines(a.Lines)...)
 	case decide.RuleCertName, decide.RuleHostnames:
 		return nameLines(a.Lines)

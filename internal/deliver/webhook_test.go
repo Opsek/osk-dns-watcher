@@ -704,7 +704,7 @@ func TestWebhookNoticeBodyForEachKind(t *testing.T) {
 		{ntcTest(), wbhNotice{ID: "9203ce6cde56cacc4aae75cea43e8004", At: "2026-11-13T10:00:05Z", Notice: "test", Domain: "",
 			Lines: []string{"request   0123456789abcdef0123456789abcdef"}}},
 		{down, wbhNotice{ID: wbhID("notice", "down", "", wbhNanos(started)), At: "2026-11-13T10:00:05Z", Notice: "down", Domain: "",
-			Lines: []string{"last beat 2026-11-13 08:00:05 UTC", "started   2026-11-13 10:00:05 UTC"}}},
+			Lines: []string{"last beat 2026-11-13 08:00:05 UTC", "back at   2026-11-13 10:00:05 UTC"}}},
 		{ntcExpectations(), wbhNotice{ID: wbhID("notice", "expectations", "corp.test.", wbhNanos(ntcAt)), At: "2026-11-13T10:00:05Z",
 			Notice: "expectations", Domain: "corp.test.",
 			Lines: []string{"- www.corp.test. A 10.53.0.81", "+ mail.corp.test. A 10.53.0.82", "closed high record-set records www.corp.test. A"}}},

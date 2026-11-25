@@ -2223,17 +2223,17 @@ func TestRunSendsEachAlertToEveryChannelAtOrAboveItsMinimum(t *testing.T) {
 }
 
 // svcDownLines reads the lines of a down notice and gives its two times.
-func svcDownLines(t *testing.T, n store.Notice) (last, started time.Time) {
+func svcDownLines(t *testing.T, n store.Notice) (last, back time.Time) {
 	t.Helper()
 	if len(n.Lines) != 2 || n.Domain != "" {
 		t.Fatalf("the down notice holds the domain %q and the lines %q, want none and two", n.Domain, n.Lines)
 	}
 	last, err1 := time.Parse("2006-01-02 15:04:05 UTC", strings.TrimPrefix(n.Lines[0], "last beat "))
-	started, err2 := time.Parse("2006-01-02 15:04:05 UTC", strings.TrimPrefix(n.Lines[1], "started   "))
-	if err1 != nil || err2 != nil || !strings.HasPrefix(n.Lines[0], "last beat ") || !strings.HasPrefix(n.Lines[1], "started   ") {
-		t.Fatalf("the down notice holds %q, want \"last beat <time>\" and \"started   <time>\"", n.Lines)
+	back, err2 := time.Parse("2006-01-02 15:04:05 UTC", strings.TrimPrefix(n.Lines[1], "back at   "))
+	if err1 != nil || err2 != nil || !strings.HasPrefix(n.Lines[0], "last beat ") || !strings.HasPrefix(n.Lines[1], "back at   ") {
+		t.Fatalf("the down notice holds %q, want \"last beat <time>\" and \"back at   <time>\"", n.Lines)
 	}
-	return last, started
+	return last, back
 }
 
 // Each restart sends exactly one down notice to every channel, with the

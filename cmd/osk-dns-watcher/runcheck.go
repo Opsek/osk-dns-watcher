@@ -511,9 +511,12 @@ func (m *monitor) write(d *watched, k obs.Key, clean bool, now time.Time, events
 	return nil
 }
 
-// tick is the beat of the writer: the stored beat with the late checks, and
-// the next batch of old history when one is due.
+// tick is the beat of the writer: a gap since the last beat, the stored beat
+// with the late checks, and the next batch of old history when one is due.
 func (m *monitor) tick(now time.Time) error {
+	if err := m.tellDown(now, gapNotice); err != nil {
+		return err
+	}
 	if err := m.beat(now, m.late(now)); err != nil {
 		return err
 	}

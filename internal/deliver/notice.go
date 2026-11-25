@@ -30,7 +30,7 @@ var noticeWordings = map[store.NoticeKind]noticeWording{
 		emoji:  ":warning:",
 		word:   "DOWN",
 		phrase: "osk-dns-watcher did not run for {d}",
-		action: "Changes in this time were not seen when they happened. If you did not stop osk-dns-watcher, find out who did.",
+		action: "No check ran in that time. If you did not stop osk-dns-watcher or put its host to sleep, find out why.",
 	},
 	store.NoticeExpectations: {
 		emoji:  ":memo:",
@@ -91,16 +91,16 @@ func cleanLines(lines []string, n int) []string {
 	return cleaned
 }
 
-// downTime is the time from the last beat to the start, read back from the
-// lines of a down notice, which alone hold both times. Lines that do not
-// hold them give a fixed text, never their own.
+// downTime is the time from the last beat until osk-dns-watcher was back,
+// read from the lines of a down notice, which alone hold both times. Lines
+// that do not hold them give a fixed text, never their own.
 func downTime(lines []string) string {
 	last, ok := lineTime(lines, "last beat ")
-	started, ok2 := lineTime(lines, "started   ")
+	back, ok2 := lineTime(lines, "back at   ")
 	if !ok || !ok2 {
 		return "an unknown time"
 	}
-	return decide.ShortDuration(started.Sub(last).Round(time.Second))
+	return decide.ShortDuration(back.Sub(last).Round(time.Second))
 }
 
 func lineTime(lines []string, label string) (time.Time, bool) {

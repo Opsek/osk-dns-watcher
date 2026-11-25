@@ -22,8 +22,8 @@ import (
 const ntcTimeLayout = "2006-01-02 15:04:05 UTC"
 
 // ntcDownFor is how long osk-dns-watcher did not run, from the two lines of a down
-// notice: the last beat and the start. Lines that do not give both times
-// give "an unknown time".
+// notice: the last beat and the time it was back. Lines that do not give both
+// times give "an unknown time".
 func ntcDownFor(n store.Notice) string {
 	const unknown = "an unknown time"
 	if len(n.Lines) != 2 {
@@ -33,18 +33,18 @@ func ntcDownFor(n store.Notice) string {
 	if err != nil {
 		return unknown
 	}
-	started, err := time.Parse(ntcTimeLayout, strings.TrimPrefix(n.Lines[1], "started   "))
+	back, err := time.Parse(ntcTimeLayout, strings.TrimPrefix(n.Lines[1], "back at   "))
 	if err != nil {
 		return unknown
 	}
-	return dlvDuration(started.Sub(beat).Round(time.Second))
+	return dlvDuration(back.Sub(beat).Round(time.Second))
 }
 
 // ntcLabels are the labels of the stored lines of each kind of notice; the
 // text pads them from 10 to 11 columns.
 var ntcLabels = map[store.NoticeKind][]string{
 	store.NoticeTest: {"request"},
-	store.NoticeDown: {"last beat", "started"},
+	store.NoticeDown: {"last beat", "back at"},
 }
 
 func ntcText(n store.Notice) string {
@@ -52,7 +52,7 @@ func ntcText(n store.Notice) string {
 		store.NoticeTest: {":test_tube: *TEST* · osk-dns-watcher can send to this channel",
 			"Nothing to do: this message only tests the path from osk-dns-watcher to this channel."},
 		store.NoticeDown: {":warning: *DOWN* · osk-dns-watcher did not run for " + ntcDownFor(n),
-			"Changes in this time were not seen when they happened. If you did not stop osk-dns-watcher, find out who did."},
+			"No check ran in that time. If you did not stop osk-dns-watcher or put its host to sleep, find out why."},
 		store.NoticeExpectations: {":memo: *CHANGED* · the expectations of `" + dlvClean(n.Domain, 100) + "` changed",
 			"If you did not make this change, find out who did and restore the file."},
 	}[n.Kind]
@@ -85,12 +85,12 @@ func ntcTest() store.Notice {
 	return store.Notice{Kind: store.NoticeTest, Lines: []string{"request   0123456789abcdef0123456789abcdef"}, At: ntcAt}
 }
 
-// ntcDown is the notice of a start after osk-dns-watcher was down from beat to started.
-// Its time is the start, so it holds no fraction of a second.
-func ntcDown(beat, started time.Time) store.Notice {
-	return store.Notice{Kind: store.NoticeDown, At: started, Lines: []string{
+// ntcDown is the notice of osk-dns-watcher that did not run from beat until
+// back. Its time is back, so it holds no fraction of a second.
+func ntcDown(beat, back time.Time) store.Notice {
+	return store.Notice{Kind: store.NoticeDown, At: back, Lines: []string{
 		"last beat " + beat.UTC().Format(ntcTimeLayout),
-		"started   " + started.UTC().Format(ntcTimeLayout),
+		"back at   " + back.UTC().Format(ntcTimeLayout),
 	}}
 }
 
@@ -114,9 +114,9 @@ func TestNoticeTextForEachKind(t *testing.T) {
 			":clock3: 10:00:05 · 13 Nov 2026 UTC\n\n" +
 			":point_right: Nothing to do: this message only tests the path from osk-dns-watcher to this channel."},
 		{ntcDown(time.Date(2026, 11, 13, 7, 59, 0, 0, time.UTC), started), ":warning: *DOWN* · osk-dns-watcher did not run for 2 h 1 min\n\n" +
-			"```\nlast beat  2026-11-13 07:59:00 UTC\nstarted    2026-11-13 10:00:05 UTC\n```\n\n" +
+			"```\nlast beat  2026-11-13 07:59:00 UTC\nback at    2026-11-13 10:00:05 UTC\n```\n\n" +
 			":clock3: 10:00:05 · 13 Nov 2026 UTC\n\n" +
-			":point_right: Changes in this time were not seen when they happened. If you did not stop osk-dns-watcher, find out who did."},
+			":point_right: No check ran in that time. If you did not stop osk-dns-watcher or put its host to sleep, find out why."},
 		{ntcExpectations(), ":memo: *CHANGED* · the expectations of `corp.test.` changed\n\n" +
 			"```\n- www.corp.test. A 10.53.0.81\n+ mail.corp.test. A 10.53.0.82\nclosed high record-set records www.corp.test. A\n```\n\n" +
 			":clock3: 10:00:05 · 13 Nov 2026 UTC\n\n" +
@@ -161,9 +161,9 @@ func TestNoticeTextDownTellsTheTimeAway(t *testing.T) {
 func TestNoticeTextDownWithoutTimesTellsUnknownTime(t *testing.T) {
 	for _, lines := range [][]string{
 		nil,
-		{"started   2026-11-13 10:00:05 UTC"},
-		{"last beat soon", "started   2026-11-13 10:00:05 UTC"},
-		{"last beat 2026-11-13 08:00:05 UTC", "started   2026-11-13T10:00:05Z"},
+		{"back at   2026-11-13 10:00:05 UTC"},
+		{"last beat soon", "back at   2026-11-13 10:00:05 UTC"},
+		{"last beat 2026-11-13 08:00:05 UTC", "back at   2026-11-13T10:00:05Z"},
 	} {
 		n := store.Notice{Kind: store.NoticeDown, Lines: lines, At: ntcAt}
 		head, _, _ := strings.Cut(deliver.NoticeText(n), "\n")

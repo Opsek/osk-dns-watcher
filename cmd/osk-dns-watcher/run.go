@@ -41,6 +41,12 @@ var (
 	downNotice = time.Minute
 )
 
+// gapNotice is the shortest gap between two beats of a running service that
+// is told as down time: beats come every beatEvery, so such a gap means that
+// the host slept or the process was paused, and no check ran. A test that
+// shortens downNotice to see the notice of a quick restart keeps this one.
+const gapNotice = time.Minute
+
 const (
 	// pruneBatch bounds the history deleted in one transaction, because the
 	// delivery loops wait for the store's one connection meanwhile.
@@ -243,10 +249,22 @@ func (m *monitor) printUnused(d *watched) {
 	}
 }
 
-// startBeat tells how long osk-dns-watcher was down, to the channels too from
-// downNotice on, then stores the beat of this start. The notice is stored
-// first: a crash between the two sends it again, never loses it.
+// startBeat tells how long osk-dns-watcher was down, then stores the beat of
+// this start.
 func (m *monitor) startBeat(now time.Time) error {
+	if err := m.tellDown(now, 0); err != nil {
+		return err
+	}
+	return m.beat(now, nil)
+}
+
+// tellDown tells how long osk-dns-watcher did not run since the stored beat,
+// when that is least or more: in a line, and to the channels too from
+// downNotice on. The caller stores its beat after it: a crash between the two
+// sends the notice again, never loses it. The stored beat holds no monotonic
+// reading, so the time is that of the wall clock, which runs on while the
+// host sleeps.
+func (m *monitor) tellDown(now time.Time, least time.Duration) error {
 	last, err := m.store.LastBeat()
 	if err != nil {
 		return err
@@ -256,18 +274,17 @@ func (m *monitor) startBeat(now time.Time) error {
 	case last.After(now):
 		m.out.log(levelWarning, "", "down: the stored time "+last.UTC().Format(secondLayout)+
 			" is ahead of the clock; the down time is not known")
+	case now.Sub(last) < least:
 	default:
 		m.out.log(levelWarning, "", "down since "+last.UTC().Format(secondLayout)+" for "+now.Sub(last).Round(time.Second).String())
 		if now.Sub(last) < downNotice {
 			break
 		}
 		n := store.Notice{Kind: store.NoticeDown, At: now,
-			Lines: []string{"last beat " + last.UTC().Format(humanLayout), "started   " + now.UTC().Format(humanLayout)}}
-		if err := m.notify(n); err != nil {
-			return err
-		}
+			Lines: []string{"last beat " + last.UTC().Format(humanLayout), "back at   " + now.UTC().Format(humanLayout)}}
+		return m.notify(n)
 	}
-	return m.beat(now, nil)
+	return nil
 }
 
 // syncAll compares the expectations of each domain with those loaded last,
@@ -313,18 +330,25 @@ func (m *monitor) gone() ([]string, error) {
 	}), nil
 }
 
-// stop tells the moves that the rate bound of zone-changed still holds,
-// stores the beat of the stop and closes the store. err is what ended the
-// service, nil for the end of its context. Only the first error is told:
-// after a store error, the others are mostly its echo.
+// stop tells the moves that the rate bound of zone-changed still holds and a
+// gap since the last beat, stores the beat of the stop and closes the store.
+// err is what ended the service, nil for the end of its context. After an
+// error no beat is stored: the beat before it may lie before a gap whose
+// notice was not stored, and the next start counts from it, at most 10 s
+// early, as after a crash. Only the first error is told: after a store
+// error, the others are mostly its echo.
 func (m *monitor) stop(err error) int {
 	now := time.Now()
 	if err == nil {
-		err = m.flush(now)
+		// Both run whatever the other gives: the held moves live only in
+		// memory, and the beat of the stop replaces the beat before the gap.
+		err = cmp.Or(m.flush(now), m.tellDown(now, gapNotice))
 	}
-	beatErr := m.store.Beat(now, m.late(now))
+	if err == nil {
+		err = m.store.Beat(now, m.late(now))
+	}
 	closeErr := m.store.Close()
-	if err := cmp.Or(err, beatErr, closeErr); err != nil {
+	if err := cmp.Or(err, closeErr); err != nil {
 		m.out.log(levelError, "", "error "+err.Error())
 		m.out.close(logDrain)
 		return 1

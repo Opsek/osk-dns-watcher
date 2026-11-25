@@ -93,12 +93,24 @@ passed() {
 	echo "$1 ok" >>out/gate.log
 }
 
-# box runs a command in the build container with no network. Code under test
-# runs there, so the repository is read-only.
+# box runs a command in the build container with no network and the shared
+# build cache, which every later build and gate run trusts: the go command
+# links what it finds there without compiling it again. Only the gate's own
+# scripts and checkers run in box; the tool and its tests are compiled there,
+# never run. The volume must not be osk-gate-gocache, which older checkouts
+# of this script let tests write.
 box() {
 	$DOCKER run --rm --network none --label "osk.gate=$LAB_ID" \
-		-v osk-gate-gocache:/gocache -e GOCACHE=/gocache \
+		-v osk-gate-buildcache:/gocache -e GOCACHE=/gocache \
 		-v "$repo":/src:ro -w /src "$@"
+}
+
+# runbox is box for a command that runs the code of the tree: its tests, or a
+# binary of the tool. Its build cache ends with the container. The
+# repository is read-only in both.
+runbox() {
+	$DOCKER run --rm --network none --label "osk.gate=$LAB_ID" \
+		-e GOCACHE=/tmp/gocache -v "$repo":/src:ro -w /src "$@"
 }
 
 image_build() {
@@ -179,7 +191,7 @@ release_phase() {
 	if grep -q '^image' "$dir/CONTENTS"; then
 		take_image "$dir"
 	fi
-	box -e "OSK_IMAGE=$OSK_IMAGE" "$image" dev/gate/phase/release.sh "$OSK_RELEASE" ||
+	runbox -e "OSK_IMAGE=$OSK_IMAGE" "$image" dev/gate/phase/release.sh "$OSK_RELEASE" ||
 		fail release "dev/gate/phase/release.sh failed (lines above)"
 	want=$(echo "osk-dns-watcher $OSK_RELEASE"; grep -E '^(go|sqlite) ' "$dir/CONTENTS")
 	for arch in amd64 arm64; do
@@ -231,14 +243,16 @@ static_phase() {
 }
 
 # Each fuzz run is a container of its own, so that the line "fuzz ok" follows
-# from its exit code and not from what the code under test prints.
+# from its exit code and not from what the code under test prints. The
+# inputs that fuzzing found worth keeping stay in the volume osk-gate-fuzz,
+# so that each run goes on from them; they are data, which no build reads.
 tests_phase() {
-	box "$image" dev/gate/phase/tests.sh >>out/tests.json ||
+	runbox "$image" dev/gate/phase/tests.sh >>out/tests.json ||
 		fail tests "dev/gate/phase/tests.sh failed (lines above, events in out/tests.json)"
 	fuzz=$(box "$image" dev/gate/phase/fuzz.sh) || fail fuzz "dev/gate/phase/fuzz.sh could not list the fuzz tests"
 	set -- $fuzz
 	while [ $# -ge 2 ]; do
-		box -e FUZZTIME "$image" dev/gate/phase/fuzz.sh "$1" "$2" >>out/tests.json ||
+		runbox -v osk-gate-fuzz:/tmp/gocache/fuzz -e FUZZTIME "$image" dev/gate/phase/fuzz.sh "$1" "$2" >>out/tests.json ||
 			fail "fuzz $1 $2" "the fuzz run failed (lines above, events in out/tests.json)"
 		echo "fuzz ok $1 $2" >>out/gate.log
 		shift 2
@@ -247,7 +261,7 @@ tests_phase() {
 }
 
 mutate_phase() {
-	box "$image" dev/gate/phase/mutate.sh || fail mutate "dev/gate/phase/mutate.sh failed (lines above)"
+	runbox "$image" dev/gate/phase/mutate.sh || fail mutate "dev/gate/phase/mutate.sh failed (lines above)"
 	passed mutate
 }
 
@@ -257,7 +271,7 @@ selftest_phase() {
 		echo 'selftest skipped' >>out/gate.log
 		return
 	fi
-	box "$image" dev/gate/selftest/run.sh || fail selftest "dev/gate/selftest/run.sh failed (lines above)"
+	runbox "$image" dev/gate/selftest/run.sh || fail selftest "dev/gate/selftest/run.sh failed (lines above)"
 	passed selftest
 }
 
@@ -377,7 +391,7 @@ clean_phase() {
 		$DOCKER container ls -a --filter "label=$label" --format '{{.Names}}'
 		$DOCKER network ls --filter "label=$label" --format '{{.Name}}'
 		$DOCKER volume ls --filter "label=$label" --format '{{.Name}}'
-	done | grep -vx osk-gate-gocache
+	done | grep -vx osk-gate-buildcache
 	$DOCKER image ls --filter "label=$project" --format '{{.Repository}}:{{.Tag}}')
 	[ -z "$left" ] || fail clean "left behind: $(echo $left)"
 	passed clean
@@ -404,7 +418,7 @@ trap 'exit 130' INT TERM
 rm -rf out/labtest && mkdir out/labtest || exit 2
 : >out/gate.log
 : >out/tests.json
-$DOCKER volume create osk-gate-gocache >/dev/null || fail cache "cannot create the volume osk-gate-gocache"
+$DOCKER volume create osk-gate-buildcache >/dev/null || fail cache "cannot create the volume osk-gate-buildcache"
 
 image_build
 [ "${1:-}" != vulncheck ] || { vulncheck_phase; exit 0; }

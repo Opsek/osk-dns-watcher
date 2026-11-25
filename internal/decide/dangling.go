@@ -13,6 +13,8 @@ import (
 type Ref struct {
 	Rule Rule   // RuleAliasTarget, RuleNameServerHost or RuleMailTarget
 	Text string // "<owner> <TYPE> <target>"; for an SPF include "<owner> TXT include:<target>"
+
+	Challenge bool // the owner is a challenge name: a delegated challenge
 }
 
 // Target is a name that lines of the file point at, and the lines that do.
@@ -51,7 +53,7 @@ func Targets(f *expect.File) []Target {
 		}
 		owner := e.Name.Lower().String()
 		line := func(r Rule, target dnswire.Name) Ref {
-			return Ref{r, owner + " " + e.Type.String() + " " + target.Lower().String()}
+			return Ref{r, owner + " " + e.Type.String() + " " + target.Lower().String(), expect.IsChallengeName(e.Name)}
 		}
 		for _, alt := range e.Sets {
 			for _, d := range alt {
@@ -74,7 +76,7 @@ func Targets(f *expect.File) []Target {
 				if hasRedirect && i == len(names)-1 {
 					term = "redirect="
 				}
-				add(n, Ref{RuleMailTarget, owner + " TXT " + term + n.Lower().String()})
+				add(n, Ref{RuleMailTarget, owner + " TXT " + term + n.Lower().String(), expect.IsChallengeName(e.Name)})
 			}
 		}
 	}
@@ -135,9 +137,12 @@ func target(f *expect.File, o obs.Observation) (Target, bool) {
 // exist.
 func targetFindings(o obs.Observation, t Target) []Finding {
 	var seen []Seen
+	delegated := false // some zone says that it does not delegate the target
 	for _, a := range o.Answers {
 		if zone, ok := denial(a); ok {
 			seen = append(seen, Seen{Answer: a, Text: noNameText(zone, t.Name)})
+			_, un := undelegated(zone, t.Name)
+			delegated = delegated || un
 		}
 	}
 	if len(seen) == 0 {
@@ -147,7 +152,10 @@ func targetFindings(o obs.Observation, t Target) []Finding {
 	for _, r := range []Rule{RuleAliasTarget, RuleNameServerHost, RuleMailTarget} {
 		var refs []string
 		for _, ref := range t.Refs {
-			if ref.Rule == r {
+			// A delegated challenge points at a name that is empty between
+			// requests, so "no such name" in the live zone of the target is
+			// its normal state; only an undelegated target counts.
+			if ref.Rule == r && (delegated || !ref.Challenge) {
 				refs = append(refs, ref.Text)
 			}
 		}
@@ -170,22 +178,26 @@ func denial(a obs.Answer) (zone dnswire.Name, ok bool) {
 	return zone, ok
 }
 
-// noNameText says why the name does not exist. A zone that answers "no such
-// name" for a name two or more labels below it holds no delegation above that
-// name, so the domain just under the zone is not delegated: for a registry
-// zone, not registered.
-func noNameText(zone, name dnswire.Name) string {
+// undelegated gives the domain just under zone that name lies in, and true,
+// when zone answers "no such name" for a name two or more labels below it: it
+// holds no delegation above that name, so that domain is not delegated; for a
+// registry zone, not registered.
+func undelegated(zone, name dnswire.Name) (dnswire.Name, bool) {
 	if !name.IsSubdomainOf(zone) || name.LabelCount() < zone.LabelCount()+2 {
-		return "no such name"
+		return dnswire.Name{}, false
 	}
 	labels := name.Labels()
-	registered := labels[len(labels)-zone.LabelCount()-1:]
 	// The labels came from a valid name, so they make one again.
-	r, err := dnswire.NameFromLabels(registered)
-	if err != nil {
-		return "no such name"
+	r, err := dnswire.NameFromLabels(labels[len(labels)-zone.LabelCount()-1:])
+	return r, err == nil
+}
+
+// noNameText says why the name does not exist.
+func noNameText(zone, name dnswire.Name) string {
+	if r, ok := undelegated(zone, name); ok {
+		return "no such name: " + zone.Lower().String() + " does not delegate " + r.Lower().String()
 	}
-	return "no such name: " + zone.Lower().String() + " does not delegate " + r.Lower().String()
+	return "no such name"
 }
 
 // wildcard gives a finding when a random name under a zone without a

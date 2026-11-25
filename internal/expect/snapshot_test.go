@@ -699,16 +699,16 @@ func TestSnapshotWritesNoLineForAChallengeNameWithARecord(t *testing.T) {
 	}
 }
 
-// Every type counts: an alias that hands the challenge to another zone is a
-// record too.
-func TestSnapshotWritesNoLineForAChallengeNameWithAnAlias(t *testing.T) {
+// An alias that hands the challenge to another zone does not change with
+// each request, so it gets a line; a TXT record there (above) does not.
+func TestSnapshotWritesTheCNAMELineOfADelegatedChallengeName(t *testing.T) {
 	f, skips := expSnapshot(t, expBothAnswer(t, "_acme-challenge.corp.test.", dnswire.TypeCNAME,
 		expRecords(t, dnswire.TypeCNAME, "_acme-challenge.corp.test.", "validate.dnshost.test.")))
-	if want := []string{"_acme-challenge.corp.test. CNAME: " + expChallengeWhy}; !slices.Equal(skips, want) {
-		t.Errorf("skips %q; want %q", skips, want)
+	if len(skips) != 0 {
+		t.Errorf("skips %q; want none", skips)
 	}
-	if len(f.Expectations) != 0 {
-		t.Errorf("the file holds %q; want no line", f.String())
+	if got, want := f.String(), "_acme-challenge.corp.test. CNAME validate.dnshost.test."; !strings.Contains(got, want) {
+		t.Errorf("the file holds %q; want the line %q", got, want)
 	}
 }
 

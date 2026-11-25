@@ -279,7 +279,9 @@ func (g *setGroup) agreedLine() (Expectation, []obs.Server, string) {
 	if len(sets[0]) == 0 {
 		return Expectation{Name: g.name, Type: g.t, Form: FormNone}, left, ""
 	}
-	if IsChallengeName(g.name) {
+	// The token of a TXT record changes with each request; an alias that
+	// delegates the challenge does not, so its line can be watched.
+	if IsChallengeName(g.name) && g.t != dnswire.TypeCNAME {
 		return Expectation{}, nil, "a certificate-challenge record is there now; write none once it is gone, or no line if you use DNS challenges"
 	}
 	data := canonicalData(recordData(sets[0]))

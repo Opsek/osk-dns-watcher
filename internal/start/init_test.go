@@ -1602,6 +1602,41 @@ func TestInitWatchesWWWAsTheAliasOrTheAddressItIs(t *testing.T) {
 	}
 }
 
+// The other names that init asks can be aliases too: the two challenge names
+// (a delegated challenge), the wildcard and the mail policy names. Each gets
+// the CNAME line.
+func TestInitWatchesAnAliasAsItsCNAMEAtTheOtherAskedNames(t *testing.T) {
+	d := "example.com."
+	for _, c := range []struct {
+		name string // the owner, without the domain
+		t    dnswire.Type
+	}{
+		{"_acme-challenge", dnswire.TypeTXT},
+		{"_acme-challenge.www", dnswire.TypeTXT},
+		{"*", dnswire.TypeA},
+		{"_dmarc", dnswire.TypeTXT},
+		{"_mta-sts", dnswire.TypeTXT},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			owner := c.name + "." + d
+			alias := iniBoth(iniRecords(owner, dnswire.TypeCNAME, "delegated.example.net."))
+			set, cname := iniKey(d, owner, c.t), iniKey(d, owner, dnswire.TypeCNAME)
+			s := iniNew(t, "example.com", iniURL, "yes")
+			s.runner.over = map[string][]obs.Answer{set: alias, cname: alias}
+			code, out := s.run()
+			if code != 0 {
+				t.Errorf("exit code %d; want 0; output:\n%s", code, out)
+			}
+			lines := slices.Clone(iniLines(d))
+			lines[slices.Index(lines, owner+" "+c.t.String()+" none")] = owner + " CNAME delegated.example.net."
+			iniSame(t, "the dialogue", out, s.shown("example.com", iniBlock(d, lines))+"yes\n"+s.wrote(d))
+			data := s.written(d)["example.com.expect"]
+			iniSame(t, "example.com.expect", data, iniStamp+strings.Join(lines, "\n")+"\n")
+			iniNoFindings(t, data, s.runner.observations())
+		})
+	}
+}
+
 func TestInitDoesNotWatchASetWithAnyOtherFailure(t *testing.T) {
 	d := "example.com."
 	a := func(data string) obs.Result { return iniRecords(d, dnswire.TypeA, data) }

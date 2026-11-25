@@ -62,12 +62,11 @@ func look(ctx context.Context, r Runner, domain dnswire.Name) view {
 	if policy, ok := WantsPolicy(domain, observations); ok {
 		more = append(more, policy)
 	}
-	if alias, ok := wwwAlias(domain, observations); ok {
-		// Its A check gives no line, only a skip that says to ask for the
-		// CNAME, which this does.
-		a := obs.RecordsKey(domain, alias.Name, dnswire.TypeA).String()
-		observations = slices.DeleteFunc(observations, func(o obs.Observation) bool { return o.Key.String() == a })
-		more = append(more, alias)
+	for _, set := range aliasKeys(domain, observations) {
+		// The check of the set gives no line, only a skip that says to ask
+		// for the CNAME, which this does.
+		observations = slices.DeleteFunc(observations, func(o obs.Observation) bool { return o.Key.String() == set.String() })
+		more = append(more, obs.RecordsKey(domain, set.Name, dnswire.TypeCNAME))
 	}
 	if len(more) > 0 {
 		observations = append(observations, runKeys(ctx, r, more)...)
@@ -127,21 +126,17 @@ func WantsPolicy(domain dnswire.Name, observations []obs.Observation) (obs.Key, 
 	return obs.Key{}, false
 }
 
-// wwwAlias gives the check of the CNAME of www.<domain> when the A check of
-// that name got one: an alias has no A set of its own, so the CNAME is what a
-// line can watch there.
-func wwwAlias(domain dnswire.Name, observations []obs.Observation) (obs.Key, bool) {
-	www, err := dnswire.NameFromLabels(append([]string{"www"}, domain.Labels()...))
-	if err != nil {
-		return obs.Key{}, false
-	}
-	a := obs.RecordsKey(domain, www, dnswire.TypeA).String()
+// aliasKeys gives the check of each name under domain whose answer holds a
+// CNAME record: an alias has no set of its own, so the CNAME is what a line
+// can watch there. The apex has no CNAME.
+func aliasKeys(domain dnswire.Name, observations []obs.Observation) []obs.Key {
+	var keys []obs.Key
 	for _, o := range observations {
-		if o.Key.String() == a && slices.ContainsFunc(o.Answers, isAlias) {
-			return obs.RecordsKey(domain, www, dnswire.TypeCNAME), true
+		if o.Key.Kind == obs.KindRecords && !o.Key.Name.Equal(domain) && slices.ContainsFunc(o.Answers, isAlias) {
+			keys = append(keys, o.Key)
 		}
 	}
-	return obs.Key{}, false
+	return keys
 }
 
 // isAlias reports an answer of records that holds a CNAME record.

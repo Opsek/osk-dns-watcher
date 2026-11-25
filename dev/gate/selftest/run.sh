@@ -1015,6 +1015,21 @@ import _ "$2"
 EOF
 }
 
+# resolver <file>: a file, in place of the one there if any, that looks a host
+# up through the resolver of the machine, as only internal/httpclient/dial.go
+# may.
+resolver() {
+	rm -f "$1" && put "$1" <<EOF
+package $(basename "$(dirname "$1")")
+
+import "net"
+
+func zzFault() ([]string, error) {
+	return net.LookupHost("example.test")
+}
+EOF
+}
+
 test_file_dials() {
 	put internal/store/zzfault_test.go <<'EOF'
 package store
@@ -1720,8 +1735,13 @@ check dns-method-value-outside-writequery transport_method_value archcheck no-dn
 check dns-smtp-import               "own_dialer $Z net/smtp"   archcheck no-dns-update "$Z:3 imports net/smtp"
 check dns-textproto-import          "own_dialer $Z net/textproto" archcheck no-dns-update "$Z:3 imports net/textproto"
 check dns-syslog-import-in-dnswire  "own_dialer $D/zzfault.go log/syslog" archcheck no-dns-update "$D/zzfault.go:3 imports log/syslog"
+check dns-jsonrpc-import            "own_dialer $Z net/rpc/jsonrpc" archcheck no-dns-update "$Z:3 imports net/rpc/jsonrpc"
 check dns-test-file-dials           test_file_dials            archcheck pass
 check dns-netip-in-dnswire          dnswire_netip_import       archcheck pass
+
+check resolver-lookup               "resolver $Z"              archcheck no-local-resolver "$Z:6 uses net.LookupHost"
+check resolver-in-http-dial-file    "resolver $H/dial.go"      archcheck pass
+check resolver-in-http-other-file   "resolver $H/zzfault.go"   archcheck no-local-resolver "$H/zzfault.go:6 uses net.LookupHost"
 
 O=internal/observe/zzfault.go
 check observe-imports-store         observe_imports_store      archcheck import-rules "$O:3 imports $MOD/internal/store ("

@@ -93,8 +93,9 @@ func TestRules(t *testing.T) {
 		// internal/httpclient/dial.go only net.Dialer is let through.
 		{"no-dns-update/fail", []string{
 			"internal/d/d.go:4 imports log/syslog", // a blank import
-			"internal/d/d.go:5 imports net/smtp",
-			"internal/d/d.go:6 imports net/textproto", // through an alias
+			"internal/d/d.go:5 imports net/rpc/jsonrpc",
+			"internal/d/d.go:6 imports net/smtp",
+			"internal/d/d.go:7 imports net/textproto", // through an alias
 			"cmd/osk-dns-watcher/main.go:10 uses net.DialTimeout",
 			"internal/a/a.go:7 uses net.Dial",
 			"internal/a/a.go:11 uses net.Dialer",
@@ -114,6 +115,20 @@ func TestRules(t *testing.T) {
 			"internal/dnswire/transport.go:34 uses Writer outside writeQuery",
 			"internal/dnswire/transport.go:35 uses Write outside writeQuery",
 			"internal/dnswire/transport.go:41 uses Write outside writeQuery", // a method value
+		}},
+		// The passing tree uses the resolver in internal/httpclient/dial.go,
+		// in a test file and under testdata, and names called Lookup that
+		// are not of package net.
+		{"no-local-resolver/pass", nil},
+		{"no-local-resolver/fail", []string{
+			"cmd/osk-dns-watcher/main.go:9 uses net.LookupTXT",
+			"internal/a/a.go:10 uses net.LookupHost",
+			"internal/a/a.go:11 uses net.DefaultResolver",
+			"internal/a/a.go:12 uses net.ResolveUDPAddr",
+			"internal/a/alias.go:6 uses net.Resolver",
+			"internal/a/dot.go:7 uses net.LookupIP",
+			"internal/b/dial.go:7 uses net.LookupHost",
+			"internal/httpclient/other.go:10 uses net.DefaultResolver",
 		}},
 		{"pure/pass", nil},
 		// Every import fault comes before every use fault, so the import of
@@ -197,6 +212,55 @@ func TestPureBansEveryName(t *testing.T) {
 	}
 }
 
+// Each name of net that looks a host up, alone in a file of the tool, is the
+// one fault of the rule no-local-resolver, and no fault in
+// internal/httpclient/dial.go. A name that the rule lets through, in the last
+// rows, gives no fault anywhere.
+func TestNoLocalResolverBansEveryName(t *testing.T) {
+	cases := []struct {
+		name   string
+		banned bool
+	}{
+		{"LookupAddr", true},
+		{"LookupCNAME", true},
+		{"LookupHost", true},
+		{"LookupIP", true},
+		{"LookupMX", true},
+		{"LookupNS", true},
+		{"LookupPort", true},
+		{"LookupSRV", true},
+		{"LookupTXT", true},
+		{"Resolver", true},
+		{"DefaultResolver", true},
+		{"ResolveIPAddr", true},
+		{"ResolveTCPAddr", true},
+		{"ResolveUDPAddr", true},
+		{"ResolveUnixAddr", true}, // looks nothing up, but the tool has no use for it
+		{"JoinHostPort", false},
+		{"ParseIP", false},
+		{"Dialer", false},
+	}
+	const allowed = "internal/httpclient/dial.go"
+	for _, file := range []string{"internal/observe/zz.go", allowed} {
+		for _, c := range cases {
+			t.Run(file+"/"+c.name, func(t *testing.T) {
+				root := t.TempDir()
+				archWrite(t, root, "go.mod", "module osk\n\ngo 1.27\n")
+				archWrite(t, root, "cmd/osk-dns-watcher/main.go", "package main\n\nfunc main() {}\n")
+				archWrite(t, root, file, fmt.Sprintf("package %s\n\nimport \"net\"\n\nvar _ = net.%s\n",
+					path.Base(path.Dir(file)), c.name))
+				var want []string
+				if c.banned && file != allowed {
+					want = []string{fmt.Sprintf("%s:5 uses net.%s", file, c.name)}
+				}
+				if got := faultsOf(t, check(root), "no-local-resolver"); !slices.Equal(got, want) {
+					t.Errorf("faults of no-local-resolver: got %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
 // archWrite writes a file of a tree, with its folders.
 func archWrite(t *testing.T, root, name, text string) {
 	t.Helper()
@@ -231,7 +295,7 @@ func TestRun(t *testing.T) {
 	}{
 		{"testdata/import-rules/pass", 0,
 			"ok plain-layout\nok only-std-and-sqlite\nok no-listener\nok no-exec\nok no-unsafe\nok import-rules\n" +
-				"ok no-dns-update\nok pure\n"},
+				"ok no-dns-update\nok no-local-resolver\nok pure\n"},
 		{"testdata/no-unsafe/fail", 1,
 			"ok plain-layout\n" +
 				"FAIL only-std-and-sqlite: internal/c/c.go:4 imports C\n" +
@@ -239,13 +303,14 @@ func TestRun(t *testing.T) {
 				"FAIL no-unsafe: internal/a/a.go:3 imports unsafe; internal/b/b.go:3 imports unsafe; " +
 				"internal/c/c.go:4 imports C\n" +
 				"FAIL import-rules: dev/gate/imports.txt cannot be read\n" +
-				"ok no-dns-update\nok pure\n"},
+				"ok no-dns-update\nok no-local-resolver\nok pure\n"},
 		// A wrong root must not pass.
 		{"testdata/missing", 1,
 			"FAIL plain-layout: " + unread + "\nFAIL only-std-and-sqlite: " + unread +
 				"\nFAIL no-listener: " + unread + "\nFAIL no-exec: " + unread + "\nFAIL no-unsafe: " + unread +
 				"\nFAIL import-rules: " + unread + "; dev/gate/imports.txt cannot be read" +
-				"\nFAIL no-dns-update: " + unread + "\nFAIL pure: " + unread + "\n"},
+				"\nFAIL no-dns-update: " + unread + "\nFAIL no-local-resolver: " + unread +
+				"\nFAIL pure: " + unread + "\n"},
 	}
 	for _, c := range cases {
 		out, code := run([]string{"--root", c.root})

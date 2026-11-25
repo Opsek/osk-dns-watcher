@@ -4,9 +4,10 @@
 // listens, never starts a process, never uses unsafe or cgo, the import rules
 // of dev/gate/imports.txt, that it sends no DNS message but a query (only the DNS
 // codec in internal/dnswire opens connections, and only its function
-// writeQuery writes to them), and that the packages under internal/decide,
-// internal/expect and internal/alert read no clock, network, file, store or
-// randomness.
+// writeQuery writes to them), that it looks no host up through the resolver
+// of the machine but in internal/httpclient/dial.go, and that the packages
+// under internal/decide, internal/expect and internal/alert read no clock,
+// network, file, store or randomness.
 //
 // Usage:
 //

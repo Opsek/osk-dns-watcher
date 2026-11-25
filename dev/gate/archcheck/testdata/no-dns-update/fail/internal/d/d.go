@@ -2,6 +2,7 @@ package d
 
 import (
 	_ "log/syslog"
+	_ "net/rpc/jsonrpc"
 	"net/smtp"
 	tp "net/textproto"
 )

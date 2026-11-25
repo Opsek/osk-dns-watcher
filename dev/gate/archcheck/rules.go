@@ -30,6 +30,7 @@ var ruleList = []rule{
 	{"no-unsafe", noUnsafe},
 	{"import-rules", importRules},
 	{"no-dns-update", noDNSUpdate},
+	{"no-local-resolver", noLocalResolver},
 	{"pure", pure},
 }
 
@@ -280,7 +281,7 @@ func noDNSUpdate(t tree) []string {
 			outside = append(outside, p.files...)
 		}
 	}
-	faults := findImports(t.pkgs, "log/syslog", "net/smtp", "net/textproto")
+	faults := findImports(t.pkgs, "log/syslog", "net/rpc/jsonrpc", "net/smtp", "net/textproto")
 	for _, f := range outside {
 		for _, fault := range fileUses(f, map[string][]string{"net": {"Dial"}, "crypto/tls": {"Dial"}}) {
 			if f.path != httpDialFile || !strings.HasSuffix(fault, " uses net.Dialer") {
@@ -320,6 +321,25 @@ func writesOutside(f goFile) []string {
 			}
 			return true
 		})
+	}
+	return faults
+}
+
+// noLocalResolver keeps the view of the tool its own: it asks the servers of
+// each zone itself, while the resolver of the machine can answer from a
+// cache, a proxy or /etc/hosts. Only the policy fetch in httpDialFile looks a
+// host up that way; the certificate that the host shows proves the answer.
+// The dialer of net/http does the same for the hosts of httpclient.New, and
+// only internal/httpclient may import net/http. Without type information, a
+// resolver handed out of httpDialFile escapes the rule.
+func noLocalResolver(t tree) []string {
+	var faults []string
+	for _, p := range t.pkgs {
+		for _, f := range p.files {
+			if f.path != httpDialFile {
+				faults = append(faults, fileUses(f, map[string][]string{"net": {"Lookup", "Resolve", "DefaultResolver"}})...)
+			}
+		}
 	}
 	return faults
 }

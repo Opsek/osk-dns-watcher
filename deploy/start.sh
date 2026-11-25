@@ -31,7 +31,7 @@ cd "$(dirname "$0")" || stop "start.sh cannot enter its own folder."
 here=$(pwd -P)
 
 # need stops unless git can check SSH signatures (2.34 and later) and
-# ssh-keygen is there; release/verify-tag.sh checks the version of OpenSSH.
+# ssh-keygen is there and ssh knows the key type of a release (OpenSSH 8.2).
 need() {
 	command -v git >/dev/null 2>&1 || stop "start.sh needs git 2.34 or later to check the signature of a release; git is missing."
 	# shellcheck disable=SC2046
@@ -42,6 +42,12 @@ need() {
 	esac
 	command -v ssh-keygen >/dev/null 2>&1 ||
 		stop "start.sh needs ssh-keygen of OpenSSH 8.2 or later to check the signature of a release; it is missing."
+	# The same test as release/verify-tag.sh, so that an older ssh stops here
+	# with the reason and not later with advice to fetch the tags.
+	command -v ssh >/dev/null 2>&1 ||
+		stop "start.sh needs ssh of OpenSSH 8.2 or later to check the signature of a release; it is missing."
+	ssh -Q key 2>/dev/null | grep -qx 'sk-ssh-ed25519@openssh.com' ||
+		stop "start.sh needs OpenSSH 8.2 or later (ssh and ssh-keygen) to check the signature of a release; this ssh does not know the key type sk-ssh-ed25519@openssh.com."
 }
 
 # order <version> prints a text that sorts, byte by byte, as versions do:

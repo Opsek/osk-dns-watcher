@@ -13,10 +13,14 @@ import (
 // no watched record explains. Machines behind one address that lag a change
 // serve the old records and the old serial for a while, and two rules keep
 // the report true. When the run of a zone check in the round left an alert of
-// its own standing, the moves wait for the next run of that check: the alert
-// may end there, and that end is the notice of the move. And a move to a
-// serial that is known, because it was there at the first sight or the
-// operator was told of it, is no change to tell.
+// its own standing, or gave no usable answer, the moves wait for the next run
+// of that check: the alert may end there, and that end is the notice of the
+// move. And a move to a serial that is known, because it was there at the
+// first sight or the operator was told of it, is no change to tell.
+//
+// A wait must never lose or put off a change: a later move does not start it
+// again, a run with no answer ends it, and only a notice of the waited check
+// that surely covers every waiting move explains them.
 
 // zcRound ends the three zone checks with usable runs that started at start,
 // the first with the open findings given. Only the last run ends the round;
@@ -99,10 +103,10 @@ func TestStandingDifferenceThatEndsAtTheNextRunExplainsTheMoves(t *testing.T) {
 	}
 }
 
-// When the next usable run of the check shows the difference again with no
-// notice, the moves are told then. Until that run, nothing ends the wait: a
-// run of another check, a run of the check that started before the round
-// ended, a failed run, or a quiet serial run, which also ends no notice.
+// When the next run of the check shows the difference again with no notice,
+// the moves are told then. Until that run, nothing ends the wait: a run of
+// another check, a run of the check that started before the round ended, or
+// a quiet serial run, which also ends no notice.
 func TestStandingDifferenceThatStaysIsToldAfterTheNextRun(t *testing.T) {
 	zone := schZoneKeys(t)
 	apex, ns := zone[0], zone[1]
@@ -112,26 +116,63 @@ func TestStandingDifferenceThatStaysIsToldAfterTheNextRun(t *testing.T) {
 	schWantJudged(t, "a run of another check", moves, ok, false, nil)
 	_, moves, ok = schEndOpen(t, s, schUsable(t, apex, schSec(8).Add(time.Second/2)), open, schSec(22))
 	schWantJudged(t, "a run that started before the round ended", moves, ok, false, nil)
-	_, moves, ok = schEndOpen(t, s, schFailed(t, apex, schSec(30)), open, schSec(31))
-	schWantJudged(t, "a failed run", moves, ok, false, nil)
 	_, moves, ok = schEnd(t, s, schSerialObs(t, schSec(35), 2, 2), schSec(36))
 	schWantJudged(t, "a quiet serial run while the moves wait", moves, ok, false, nil)
 	_, moves, ok = schEndOpen(t, s, schUsable(t, apex, schSec(51)), open, schSec(52))
 	schWantJudged(t, "the next usable run, with the difference still there", moves, ok, true, schBothMoved)
 }
 
-// A check that fails past its limit has its own alert and may never answer
-// again: the wait for it stops at the run that passes the limit.
-func TestStandingDifferenceOfACheckThatFailsPastItsLimitIsTold(t *testing.T) {
+// The next own run of the check ends the wait also when it gives no usable
+// answer: it saw nothing, so it explains nothing, and the moves are told at
+// once, not when the failures of the check reach their limit. That the check
+// fails is no notice: its check-failing alert, opened or kept, explains
+// nothing.
+func TestNextRunWithNoAnswerTellsTheWaitingMoves(t *testing.T) {
+	apex := schZoneKeys(t)[0]
+	for _, op := range []decide.Op{decide.OpOpen, decide.OpUpdate} {
+		t.Run(op.String(), func(t *testing.T) {
+			s := zcWaiting(t, decide.RuleRecordSet)
+			_, moves, ok := schEndOpen(t, s, schFailed(t, apex, schSec(51)), zcOpen(decide.RuleRecordSet, apex), schSec(52),
+				rndChange(decide.RuleCheckFailing, op, apex))
+			schWantJudged(t, "the next own run, with no usable answer", moves, ok, true, schBothMoved)
+		})
+	}
+}
+
+// The round ran the check at T0+8s and the check runs every 43 s: its next
+// own run starts at T0+51s. A run that started when the round ended may give
+// the notice; a run with no notice ends the wait only from T0+51s on.
+func TestNextOwnRunOfTheCheckIsWhatEndsTheWait(t *testing.T) {
 	apex := schZoneKeys(t)[0]
 	open := zcOpen(decide.RuleRecordSet, apex)
+	ended, next := schSec(9), schSec(51) // zcRound judges the runs one second after their start
+	t.Run("a notice when the round ended", func(t *testing.T) {
+		s := zcWaiting(t, decide.RuleRecordSet)
+		_, moves, ok := schEndOpen(t, s, schUsable(t, apex, ended), open, schSec(10),
+			rndChange(decide.RuleRecordSet, decide.OpResolve, apex))
+		schWantJudged(t, "a run that started when the round ended, with a notice", moves, ok, false, nil)
+		zcSerialRun(t, s, schSec(14), 2, 2, 0, true, nil)
+	})
+	t.Run("no notice", func(t *testing.T) {
+		s := zcWaiting(t, decide.RuleRecordSet)
+		early := next.Add(-time.Nanosecond)
+		_, moves, ok := schEndOpen(t, s, schUsable(t, apex, early), open, early.Add(time.Second))
+		schWantJudged(t, "a run one nanosecond before the next own run", moves, ok, false, nil)
+		_, moves, ok = schEndOpen(t, s, schUsable(t, apex, next), open, next.Add(time.Second))
+		schWantJudged(t, "the next own run", moves, ok, true, schBothMoved)
+	})
+}
+
+// A notice of a check that the moves do not wait for tells of a change of
+// that check, which a serial move of its own shows; it does not end the wait.
+func TestNoticeOfAnotherCheckDoesNotEndTheWait(t *testing.T) {
+	zone := schZoneKeys(t)
+	apex, www := zone[0], zone[2]
 	s := zcWaiting(t, decide.RuleRecordSet)
-	first := schSec(51)
-	_, moves, ok := schEndOpen(t, s, schFailed(t, apex, first), open, first.Add(time.Second))
-	schWantJudged(t, "the first failed run", moves, ok, false, nil)
-	limit := first.Add(schIv.FailLimit(TierFast))
-	_, moves, ok = schEndOpen(t, s, schFailed(t, apex, limit), open, limit)
-	schWantJudged(t, "the failed run at the limit", moves, ok, true, schBothMoved)
+	_, moves, ok := schEnd(t, s, schUsable(t, www, schSec(20)), schSec(21), rndOwn(www))
+	schWantJudged(t, "a run of another check with a notice", moves, ok, false, nil)
+	_, moves, ok = schEndOpen(t, s, schUsable(t, apex, schSec(51)), zcOpen(decide.RuleRecordSet, apex), schSec(52))
+	schWantJudged(t, "the next run of the check, with the difference still there", moves, ok, true, schBothMoved)
 }
 
 // Moves that wait live only in memory: a stop tells them.
@@ -145,23 +186,160 @@ func TestWaitingMovesAreToldAtAStop(t *testing.T) {
 	}
 }
 
-// A move while moves wait joins them in one round, which keeps the window of
-// the first move: a notice that started in that window, even before a later
-// quiet serial run, explains them all.
-func TestMoveWhileMovesWaitJoinsThemWithTheFirstWindow(t *testing.T) {
-	zone := schZoneKeys(t)
-	t.Run("told as one", func(t *testing.T) {
+// A move to another new serial while moves wait is another change: a notice
+// at the next run of the check may be about either, and none covers both.
+// The waiting moves are told at once, and the new move has a round of its
+// own.
+func TestMoveToANewSerialTellsTheWaitingMovesAtOnce(t *testing.T) {
+	s := zcWaiting(t, decide.RuleRecordSet)
+	zcSerialRun(t, s, schSec(21), 3, 3, 2, true, schBothMoved)
+	zcRound(t, s, "the round of the new move, with the difference still there", schSec(22),
+		zcOpen(decide.RuleRecordSet, schZoneKeys(t)[0]), nil)
+	if got, want := schMoveTexts(s.Flush(schSec(23))), rndBoth(schSec(7), 2, schSec(21), 3); !schSameMoves(got, want) {
+		t.Errorf("Flush gave %q, want %q", got, want)
+	}
+}
+
+// A zone whose serial moves more often than the waited check runs still
+// gets its report: each move lets the moves before it go, and the reports
+// keep their bound of one for each other-interval.
+func TestFrequentMovesBesideAStandingAlertAreTold(t *testing.T) {
+	apex := schZoneKeys(t)[0]
+	open := zcOpen(decide.RuleRecordSet, apex)
+	s := schMoved(t)
+	zcRound(t, s, "the first round", schSec(8), open, nil)
+	var told []time.Time
+	var last []decide.Move
+	start := schSec(14)
+	for i := range uint32(30) {
+		_, moves, ok := schEnd(t, s, schSerialObs(t, start, 3+i, 3+i), start.Add(time.Second))
+		if ok && len(moves) > 0 {
+			told, last = append(told, start.Add(time.Second)), moves
+		}
+		zcRound(t, s, "a round with the difference still there", start.Add(time.Second), open, nil)
+		start = start.Add(14 * time.Second)
+	}
+	// The first run of the apex check after the first move is due at T0+51s.
+	if len(told) == 0 || told[0].After(schSec(51)) {
+		t.Fatalf("the moves were told at %v, want a first report by T0+51s", told)
+	}
+	if len(told) < 2 || told[1].Sub(told[0]) < schIv.Other || told[1].Sub(told[0]) > schIv.Other+14*time.Second {
+		t.Errorf("reports at %v, want a second one about one other-interval after the first", told)
+	}
+	if last[0].From == 1 {
+		t.Errorf("the last report holds the first move again: %q", schMoveTexts(last))
+	}
+}
+
+// A move to a serial that the waiting moves go to, as a machine that lags
+// gives, shows no other change: it joins them and does not start the wait
+// again. The run that it starts at once may meet the same lag, so without a
+// notice it ends nothing; the next own run of the check, still due one
+// interval after the round's run, tells them all.
+func TestMoveToTheWaitingSerialJoinsTheWaitWithoutStartingItAgain(t *testing.T) {
+	apex := schZoneKeys(t)[0]
+	open := zcOpen(decide.RuleRecordSet, apex)
+	s := rndNew(t)
+	zcSerialRun(t, s, schSec(7), 2, 1, 1, false, nil)
+	zcRound(t, s, "the round of the first address", schSec(8), open, nil)
+	zcSerialRun(t, s, schSec(14), 2, 2, 1, false, nil)
+	_, moves, ok := schEndOpen(t, s, schUsable(t, apex, schSec(15)), open, schSec(16))
+	schWantJudged(t, "the run of the check that the late address started", moves, ok, false, nil)
+	_, moves, ok = schEndOpen(t, s, schUsable(t, apex, schSec(51)), open, schSec(52))
+	schWantJudged(t, "the next own run of the check", moves, ok, true,
+		[]string{rndMove(1, schT0, 1, schSec(7), 2), rndMove(2, schSec(7), 1, schSec(14), 2)})
+}
+
+// A watched record changed and its alert is open; an unwatched record
+// changes, and the watched record is put back before the next run of
+// its check. The end of the alert tells of the put-back only; the unwatched
+// change is told, whether a serial run or the run of the check sees the
+// put-back first.
+func TestPutBackAfterAnUnwatchedChangeLeavesThatChangeToBeTold(t *testing.T) {
+	apex := schZoneKeys(t)[0]
+	open := zcOpen(decide.RuleRecordSet, apex)
+	resolve := rndChange(decide.RuleRecordSet, decide.OpResolve, apex)
+	// putBackRound ends the round of the put-back, in which the run of the
+	// check ends the alert, or finds it ended.
+	putBackRound := func(t *testing.T, s *Schedule, start time.Time, ends bool) {
+		for i, k := range schZoneKeys(t) {
+			var mine []decide.Finding
+			var changes []decide.Change
+			if i == 0 && ends {
+				mine, changes = open, []decide.Change{resolve}
+			}
+			_, moves, ok := schEndOpen(t, s, schUsable(t, k, start), mine, start.Add(time.Second), changes...)
+			schWantJudged(t, "the round of the put-back, "+k.String(), moves, ok, false, nil)
+		}
+	}
+	t.Run("the serial run first", func(t *testing.T) {
 		s := zcWaiting(t, decide.RuleRecordSet)
-		zcSerialRun(t, s, schSec(21), 3, 3, 2, false, nil)
-		zcRound(t, s, "the round of both moves", schSec(22), nil, rndBoth(schT0, 1, schSec(21), 3))
+		zcSerialRun(t, s, schSec(21), 3, 3, 2, true, schBothMoved)
+		putBackRound(t, s, schSec(22), true)
+		if got := s.Flush(schSec(30)); len(got) != 0 {
+			t.Errorf("Flush gave %q, want nothing", schMoveTexts(got))
+		}
 	})
-	t.Run("explained in the first window", func(t *testing.T) {
+	t.Run("the run of the check first", func(t *testing.T) {
 		s := zcWaiting(t, decide.RuleRecordSet)
-		zcSerialRun(t, s, schSec(14), 2, 2, 0, false, nil)
+		zcSerialRun(t, s, schSec(35), 2, 2, 0, false, nil)
+		_, moves, ok := schEndOpen(t, s, schUsable(t, apex, schSec(51)), open, schSec(52), resolve)
+		schWantJudged(t, "the next run of the check, which ends the alert", moves, ok, false, nil)
+		zcSerialRun(t, s, schSec(56), 3, 3, 2, true, schBothMoved)
+		putBackRound(t, s, schSec(57), false)
+		if got := s.Flush(schSec(60)); len(got) != 0 {
+			t.Errorf("Flush gave %q, want nothing", schMoveTexts(got))
+		}
+	})
+}
+
+// A watched record that changes and is put back gives its alert and its end,
+// and no zone-changed report: each round has its notice. Also when a machine
+// that lags still gives the changed record to the round of the put-back, a
+// late address joins the wait, and the next run of the check ends the alert.
+func TestSingleWatchedChangeAndItsPutBackGiveNoZoneChangedReport(t *testing.T) {
+	apex := schZoneKeys(t)[0]
+	open := zcOpen(decide.RuleRecordSet, apex)
+	opened := rndChange(decide.RuleRecordSet, decide.OpOpen, apex)
+	resolve := rndChange(decide.RuleRecordSet, decide.OpResolve, apex)
+	change := func(t *testing.T, s *Schedule) {
+		zcSerialRun(t, s, schSec(7), 2, 2, 2, false, nil)
+		_, moves, ok := schEnd(t, s, schUsable(t, apex, schSec(8)), schSec(9), opened)
+		schWantJudged(t, "the run that opens the alert", moves, ok, false, nil)
+		zcRound(t, s, "the rest of the round of the change", schSec(8), nil, nil)
+		zcSerialRun(t, s, schSec(14), 2, 2, 0, true, nil)
+	}
+	t.Run("the put-back seen at once", func(t *testing.T) {
+		s := rndNew(t)
+		change(t, s)
 		zcSerialRun(t, s, schSec(21), 3, 3, 2, false, nil)
-		_, moves, ok := schEnd(t, s, schUsable(t, zone[2], schSec(12)), schSec(22), rndOwn(zone[2]))
-		schWantJudged(t, "a notice that started before the quiet serial run", moves, ok, false, nil)
-		zcRound(t, s, "the round of both moves", schSec(22), nil, nil)
+		_, moves, ok := schEndOpen(t, s, schUsable(t, apex, schSec(22)), open, schSec(23), resolve)
+		schWantJudged(t, "the run that ends the alert", moves, ok, false, nil)
+		zcRound(t, s, "the rest of the round of the put-back", schSec(22), nil, nil)
+		zcSerialRun(t, s, schSec(28), 3, 3, 0, true, nil)
+		if got := s.Flush(schSec(30)); len(got) != 0 {
+			t.Errorf("Flush gave %q, want nothing", schMoveTexts(got))
+		}
+	})
+	t.Run("a machine that lags", func(t *testing.T) {
+		s := rndNew(t)
+		change(t, s)
+		zcSerialRun(t, s, schSec(21), 3, 2, 1, false, nil)
+		zcRound(t, s, "the round of the put-back, with the old record", schSec(22), open, nil)
+		zcSerialRun(t, s, schSec(28), 3, 3, 1, false, nil)
+		for i, k := range schZoneKeys(t) {
+			var mine []decide.Finding
+			var changes []decide.Change
+			if i == 0 {
+				mine, changes = open, []decide.Change{resolve}
+			}
+			_, moves, ok := schEndOpen(t, s, schUsable(t, k, schSec(29)), mine, schSec(30), changes...)
+			schWantJudged(t, "the runs after the late address, "+k.String(), moves, ok, false, nil)
+		}
+		zcSerialRun(t, s, schSec(35), 3, 3, 0, true, nil)
+		if got := s.Flush(schSec(37)); len(got) != 0 {
+			t.Errorf("Flush gave %q, want nothing", schMoveTexts(got))
+		}
 	})
 }
 
@@ -227,14 +405,40 @@ func TestOpenDifferenceOfAnotherCheckHoldsNothing(t *testing.T) {
 	zcRound(t, s, "the round", schSec(8), zcOpen(decide.RuleRecordSet, zone[1]), schBothMoved)
 }
 
-// A run with no usable answer saw nothing: it neither counts for the round
-// nor shows that a difference stands.
-func TestOpenDifferenceOfAFailedRunHoldsNothing(t *testing.T) {
+// A run with no usable answer that tells no change of the zone, only that the
+// check fails, counts for the round and explains nothing; the moves wait for
+// the next own run of its check, with an alert open or none. That run tells
+// them, also when it fails again, and not when the failures reach their
+// limit; when it answers and shows the change, its notice explains them.
+func TestFailedRunInTheRoundHoldsTheMovesForOneRun(t *testing.T) {
 	zone := schZoneKeys(t)
-	s := schMoved(t)
-	_, moves, ok := schEndOpen(t, s, schFailed(t, zone[0], schSec(8)), zcOpen(decide.RuleRecordSet, zone[0]), schSec(9))
-	schWantJudged(t, "the failed run", moves, ok, false, nil)
-	zcRound(t, s, "the round", schSec(9), nil, schBothMoved)
+	apex := zone[0]
+	round := func(t *testing.T, open []decide.Finding) *Schedule {
+		s := schMoved(t)
+		_, moves, ok := schEndOpen(t, s, schFailed(t, apex, schSec(8)), open, schSec(9),
+			rndChange(decide.RuleCheckFailing, decide.OpOpen, apex))
+		schWantJudged(t, "the failed run with its check-failing alert", moves, ok, false, nil)
+		for _, k := range zone[1:] {
+			_, moves, ok := schEnd(t, s, schUsable(t, k, schSec(8)), schSec(9))
+			schWantJudged(t, "the round, "+k.String(), moves, ok, false, nil)
+		}
+		return s
+	}
+	for _, c := range []struct {
+		name string
+		open []decide.Finding
+	}{{"no alert open", nil}, {"an alert open", zcOpen(decide.RuleZone, apex)}} {
+		t.Run(c.name, func(t *testing.T) {
+			s := round(t, c.open)
+			_, moves, ok := schEndOpen(t, s, schFailed(t, apex, schSec(51)), c.open, schSec(52))
+			schWantJudged(t, "the next run, with no usable answer again", moves, ok, true, schBothMoved)
+		})
+	}
+	t.Run("the next run shows the change", func(t *testing.T) {
+		s := round(t, nil)
+		rndNotice(t, s, apex, schSec(51), schSec(52), rndOwn(apex))
+		zcSerialRun(t, s, schSec(56), 2, 2, 0, true, nil)
+	})
 }
 
 // ---- A serial that is known ----
@@ -400,22 +604,29 @@ func TestKnownSerialsHoldExactlyTheBound(t *testing.T) {
 }
 
 // An address whose merged moves hold one move to a new serial and one to a
-// known serial has news, whichever came first.
+// known serial has news, whichever came first. In a round with no notice, a
+// move joins only when it shows no other change, so the news that comes
+// last goes to a serial that ns2 already moved to in the round.
 func TestMergedMoveIsNewsWhenOneOfItsMovesIs(t *testing.T) {
-	for _, newsFirst := range []bool{true, false} {
-		t.Run(map[bool]string{true: "news first", false: "news last"}[newsFirst], func(t *testing.T) {
-			s := New(schBase(t), nil, schIv)
-			schSettle(t, s, schSerialKey(t))
-			zcSerialRun(t, s, schT0, 1, 5, 0, true, nil) // known: 1 and 5
-			mid, last := uint32(2), uint32(5)
-			if !newsFirst {
-				mid, last = 5, 2
-			}
-			zcSerialRun(t, s, schSec(7), mid, 5, 1, false, nil)
-			zcSerialRun(t, s, schSec(14), last, 5, 1, false, nil)
-			zcRound(t, s, "the round of both moves", schSec(15), nil, []string{rndMove(1, schT0, 1, schSec(14), last)})
-		})
+	newRound := func(t *testing.T) *Schedule {
+		s := New(schBase(t), nil, schIv)
+		schSettle(t, s, schSerialKey(t))
+		zcSerialRun(t, s, schT0, 1, 5, 0, true, nil) // known: 1 and 5
+		return s
 	}
+	t.Run("news first", func(t *testing.T) {
+		s := newRound(t)
+		zcSerialRun(t, s, schSec(7), 2, 5, 1, false, nil)
+		zcSerialRun(t, s, schSec(14), 5, 5, 1, false, nil)
+		zcRound(t, s, "the round of both moves", schSec(15), nil, []string{rndMove(1, schT0, 1, schSec(14), 5)})
+	})
+	t.Run("news last", func(t *testing.T) {
+		s := newRound(t)
+		zcSerialRun(t, s, schSec(7), 5, 2, 2, false, nil)
+		zcSerialRun(t, s, schSec(14), 2, 2, 1, false, nil)
+		zcRound(t, s, "the round of both moves", schSec(15), nil,
+			[]string{rndMove(1, schT0, 1, schSec(14), 2), rndMove(2, schT0, 5, schSec(7), 2)})
+	})
 }
 
 // A serial that one address shows for the first time does not make the move

@@ -20,23 +20,6 @@ func schEndDue(t testing.TB, s *Schedule, now time.Time) {
 	}
 }
 
-// The run that ends the round is the one that makes the failure last exactly
-// as long as the limit.
-func TestRoundStopsWaitingForAZoneCheckThatHasFailedForExactlyItsLimit(t *testing.T) {
-	zone := schZoneKeys(t)
-	s := schMoved(t)
-	www := zone[2]
-	schEnd(t, s, schUsable(t, zone[0], schSec(8)), schSec(9))
-	schEnd(t, s, schUsable(t, zone[1], schSec(8)), schSec(9))
-	_, moves, ok := schEnd(t, s, schFailed(t, www, schSec(8)), schSec(9))
-	schWantJudged(t, "the first failed run", moves, ok, false, nil)
-
-	end := schSec(8).Add(schIv.FailLimit(TierOther))
-	schStart(t, s, end, www)
-	_, moves, ok = schEnd(t, s, schFailed(t, www, end), end)
-	schWantJudged(t, "a failed run at exactly the limit", moves, ok, true, schBothMoved)
-}
-
 // The held moves leave at the first judgement that is one other-interval
 // after the last report, not one nanosecond later.
 func TestMovesAreReportedExactlyOneOtherIntervalAfterTheLastReport(t *testing.T) {

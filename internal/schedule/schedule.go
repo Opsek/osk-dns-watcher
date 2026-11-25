@@ -34,6 +34,7 @@ type Schedule struct {
 	noticed     time.Time  // latest start of a run of a zone check that gave a notice of its own
 	moved       time.Time  // when the last move was seen
 	round       *round     // nil when no round is pending
+	wait        *wait      // nil when no moves wait for the next run of a check
 
 	held       []move    // moves of ended rounds that wait for their report
 	lastReport time.Time // when moves were last reported
@@ -65,7 +66,7 @@ type move struct {
 }
 
 // round is the work that a move of the serial starts: each zone check must
-// give a usable answer once after the move, before the move is judged.
+// run once after from, before the moves are judged.
 type round struct {
 	moves   []move          // one per address, in order of first sight
 	pending map[string]bool // the zone checks still to run
@@ -73,16 +74,37 @@ type round struct {
 	// quiet before the first move of the round, and a quiet serial run while
 	// a slow check holds the round must not hide a notice of that move.
 	since time.Time
-	// standing holds the zone checks whose run since the last move had an
-	// alert of a notice rule open. A difference that stands gives no change,
-	// and a machine that lags can still give the old record of a change that
-	// was put back, so such a run cannot show that the alert is about to end.
-	standing map[string]bool
-	// ended is zero while the zone checks run. When they ended with no notice
-	// and a check in standing, the round waits: ended is that instant, and
-	// pending holds those checks until each has a usable run that started at
-	// or after it.
-	ended time.Time
+	from  time.Time // runs count for the round from the last move of an address new to it
+	// unsure holds the zone checks whose run since from cannot show that the
+	// moves changed no record of theirs, each with the start of its
+	// next own run, one interval after that run. A run with no usable answer
+	// saw nothing. A run that left an alert of a notice rule of its check
+	// open gave no change, and a machine that lags can still give the old
+	// record of a change that was put back, so the alert may end at a later
+	// run, and that end is the notice of the move.
+	unsure map[string]time.Time
+}
+
+// wait holds the moves of a round that ended with no notice and an unsure
+// check, until the next own run of each such check.
+type wait struct {
+	moves []move
+	// pending holds the unsure checks that have not run at or after the start
+	// of their next own run. A run that a later move starts at once may meet
+	// the same machine that lags, so it can give the notice but cannot end
+	// the wait without one.
+	pending map[string]time.Time
+	ended   time.Time
+	// noticed is the start of the first run of a pending check since ended
+	// that gave a notice of its own. That run may also have seen a change
+	// that no serial run has shown yet, so the notice explains the moves only
+	// when a serial run that started after it shows no other new serial; one
+	// that started at the same instant may have read the serial before the
+	// change.
+	noticed time.Time
+	// other is set by a move to a new serial that no move here goes to: a
+	// notice may then tell of that change, and none can cover both.
+	other bool
 }
 
 // Report is what the schedule adds to an observation for decide.
@@ -95,8 +117,9 @@ type Report struct {
 	DisagreeOver bool          // for decide.Input
 	Moves        []decide.Move // serial checks only: the servers whose serial moved in o
 	// Quiet is for serial checks only: o has a usable answer and no move, and
-	// no earlier move waits in a round or for its report. The zone is then
-	// seen unchanged, which is the last OK time of the zone-changed alert.
+	// no earlier move waits in a round, for the next run of a check or for
+	// its report. The zone is then seen unchanged, which is the last OK time
+	// of the zone-changed alert.
 	Quiet bool
 }
 
@@ -151,15 +174,18 @@ func (s *Schedule) Replace(f *expect.File) {
 			delete(s.disagreeing, k)
 		}
 	}
-	if s.round == nil {
-		return
-	}
+	// A check that left would hold a round or a wait for good. A round or a
+	// wait left with no pending check ends at the next Judged.
 	zone := s.zoneChecks()
 	notZone := func(k string, _ bool) bool { return !zone[k] }
-	maps.DeleteFunc(s.round.pending, notZone)
-	// A check that left would hold a wait for good.
-	maps.DeleteFunc(s.round.standing, notZone)
-	// A round left with no pending check ends at the next Judged.
+	notZoneAt := func(k string, _ time.Time) bool { return !zone[k] }
+	if s.round != nil {
+		maps.DeleteFunc(s.round.pending, notZone)
+		maps.DeleteFunc(s.round.unsure, notZoneAt)
+	}
+	if s.wait != nil {
+		maps.DeleteFunc(s.wait.pending, notZoneAt)
+	}
 }
 
 // dueTime is the time from which plan[i] may start again. A zone check that
@@ -244,7 +270,7 @@ func (s *Schedule) Done(o obs.Observation, now time.Time) Report {
 		// zone at the same moment, so its notice shows no later change.
 		if usable && !s.serialMoved {
 			s.quiet = now
-			r.Quiet = s.round == nil && len(s.held) == 0
+			r.Quiet = s.round == nil && s.wait == nil && len(s.held) == 0
 		}
 		if s.serialMoved {
 			s.startRound(moves, now)
@@ -418,23 +444,61 @@ func soaSerial(r obs.Result) (uint32, bool) {
 	return 0, false
 }
 
-// startRound makes every zone check pending again, also those that a running
-// round had already seen, because each move may have changed any record. A
-// move that is no news starts a round too: to run the checks again costs
-// little, and a machine that lags can still show a record that differs. A
-// move while a round waits joins that round, with its window, so that one
-// verdict judges all its moves.
+// startRound makes every zone check pending again when an address moves that
+// the round does not have yet, also the checks that the round had already
+// seen, because its move may have changed any record. A move that is no news
+// starts a round too: to run the checks again costs little, and a machine
+// that lags can still show a record that differs.
+//
+// A later move never puts off the report of earlier moves. Moves that wait
+// for the next own run of a check keep that wait: a move that shows no other
+// change, to a serial they go to or to a known one, joins them; any other
+// move lets them go at the next Judged and starts a round of its own. A
+// round with no notice in its window is let go the same way by a move to
+// another new serial, so that a check slower than the serial interval
+// cannot hold it while the serial keeps moving.
 func (s *Schedule) startRound(moves []move, now time.Time) {
 	s.moved = now
+	if w := s.wait; w != nil {
+		if !otherChange(w.moves, moves) {
+			for _, m := range moves {
+				w.moves = merge(w.moves, m)
+			}
+			return
+		}
+		w.other = true
+	}
+	if r := s.round; r != nil && s.wait == nil && !s.noticed.After(r.since) && otherChange(r.moves, moves) {
+		s.wait = &wait{moves: r.moves, other: true}
+		s.round = nil
+	}
 	if s.round == nil {
 		s.round = &round{since: s.quiet}
 	}
-	for _, m := range moves {
-		s.round.moves = merge(s.round.moves, m)
+	r := s.round
+	// A further move of an address that the round has, as a stale machine
+	// behind it gives at every run, starts the checks of the round again
+	// only by being due at the move: if it reset the round, a check slower
+	// than the serial interval would hold the round for as long as it flaps.
+	if slices.ContainsFunc(moves, func(m move) bool { return !r.has(m.Server.Addr) }) {
+		r.pending, r.unsure, r.from = s.zoneChecks(), map[string]time.Time{}, now
 	}
-	s.round.pending = s.zoneChecks()
-	s.round.standing = map[string]bool{}
-	s.round.ended = time.Time{}
+	for _, m := range moves {
+		r.moves = merge(r.moves, m)
+	}
+}
+
+// has reports whether the round holds a move of the address addr.
+func (r *round) has(addr netip.AddrPort) bool {
+	return slices.ContainsFunc(r.moves, func(x move) bool { return x.Server.Addr == addr })
+}
+
+// otherChange reports whether one of moves goes to a new serial that none of
+// have goes to: a change that no notice of the change of have can cover.
+func otherChange(have, moves []move) bool {
+	return slices.ContainsFunc(moves, func(m move) bool {
+		return m.news && !slices.ContainsFunc(have, func(x move) bool { return x.To == m.To })
+	})
 }
 
 // merge keeps one move per address, from the first serial to the last; it is
@@ -460,27 +524,44 @@ func (s *Schedule) zoneChecks() map[string]bool {
 }
 
 // Judged takes what decide made of o: open is the Open that decide was given,
-// changes what it gave. ok with moves: rounds ended, no run gave a notice of
-// its own since the serial was last seen quiet, and no difference that stood
-// in a round can end any more, so the caller reports the moves. ok without
-// moves: the serial has been quiet for a while, so the caller ends the notice
-// of earlier moves.
+// changes what it gave. ok with moves: rounds ended, no run gave a notice
+// that explains them, so the caller reports the moves. ok without moves: the
+// serial has been quiet for a while, so the caller ends the notice of
+// earlier moves.
 func (s *Schedule) Judged(o obs.Observation, open []decide.Finding, changes []decide.Change, now time.Time) (moves []decide.Move, ok bool) {
 	k := o.Key.String()
 	i := slices.Index(s.keys, k)
 	if i < 0 {
 		return nil, false
 	}
-	// The first usable run since the plan was made or replaced has no run
-	// before it to differ from, so its notice tells of the state, not of a
-	// change. Runs end out of the order of their starts; the latest start
-	// counts.
-	if s.judged[k] && s.plan[i].Zone && !decide.Failed(o) && o.Start.After(s.noticed) && slices.ContainsFunc(changes, ownNotice) {
+	// Until a usable run since the plan was made or replaced, a check has no
+	// run before it to differ from, so its notice tells of the state, not of
+	// a change. After it, a run with no usable answer can still tell a
+	// change: a referral to an undeclared cut, which servers that answered
+	// gave. That it failed is no notice: ownNotice leaves out check-failing.
+	notice := s.judged[k] && s.plan[i].Zone && slices.ContainsFunc(changes, ownNotice)
+	s.judged[k] = s.judged[k] || !decide.Failed(o)
+	// Runs end out of the order of their starts; the latest start counts.
+	if notice && o.Start.After(s.noticed) {
 		s.noticed = o.Start
 	}
-	s.judged[k] = s.judged[k] || !decide.Failed(o)
-	if s.round != nil {
-		return s.judgeRound(k, s.plan[i].Tier, o, stands(k, open), now)
+	if s.wait != nil || s.round != nil {
+		inRound := s.round != nil
+		told := s.wait != nil && s.judgeWait(k, o, notice)
+		if inRound && s.judgeRound(k, o, stands(k, open), o.Start.Add(s.plan[i].Interval), now) {
+			told = true
+		}
+		if told {
+			if len(s.held) == 0 {
+				return nil, false
+			}
+			return s.report(now)
+		}
+		// The serial run that lets a notice explain a wait is judged below as
+		// any other serial run.
+		if inRound || s.wait != nil {
+			return nil, false
+		}
 	}
 	// A run with no usable answer is no evidence that the serial stayed.
 	if o.Key.Kind != obs.KindSerial || decide.Failed(o) || s.serialMoved {
@@ -493,54 +574,74 @@ func (s *Schedule) Judged(o obs.Observation, open []decide.Finding, changes []de
 	return nil, s.lastReport.IsZero() || now.Sub(s.lastReport) >= s.iv.Other
 }
 
-// judgeRound counts o for the round when it gave a usable answer and started
-// after the last move, or, while the round waits, at or after the end of its
-// zone checks: a failed run is no evidence that nothing differs. stands tells
-// that the check of o had an alert of a notice rule open.
-func (s *Schedule) judgeRound(k string, tier Tier, o obs.Observation, stands bool, now time.Time) ([]decide.Move, bool) {
+// judgeRound counts o for the round when it started after the last move; a
+// run with no usable answer counts too, so that a blind check holds the
+// moves until its next own run, not until its limit. stands tells that the
+// check of o had an alert of a notice rule open; next is the start of the
+// next own run of that check. It reports whether the round ended with moves
+// to tell.
+func (s *Schedule) judgeRound(k string, o obs.Observation, stands bool, next, now time.Time) bool {
 	r := s.round
-	waiting := !r.ended.IsZero()
-	if r.pending[k] && !o.Start.Before(s.moved) && !o.Start.Before(r.ended) && !decide.Failed(o) {
+	if r.pending[k] && !o.Start.Before(r.from) {
 		delete(r.pending, k)
-		if stands && !waiting {
-			r.standing[k] = true
+		if stands || decide.Failed(o) {
+			r.unsure[k] = next
 		}
 	}
-	// A zone check that has failed past its limit has its check-failing
-	// alert; waiting for its usable answer would mute every later move.
-	if since, failing := s.failing[k]; r.pending[k] && failing && now.Sub(since) >= s.iv.FailLimit(tier) {
-		delete(r.pending, k)
+	if len(r.pending) > 0 {
+		return false
 	}
+	s.round = nil
 	// A notice from a run that started after the serial was last seen quiet
 	// told the operator of a change in the window in which the serial moved:
-	// the move is that change, or comes with it. Such a notice ends a wait at
-	// once.
-	explained := s.noticed.After(r.since)
-	if len(r.pending) > 0 && !(waiting && explained) {
-		return nil, false
-	}
-	if explained {
-		s.round = nil
+	// the move is that change, or comes with it.
+	if s.noticed.After(r.since) {
 		for _, m := range r.moves {
 			s.know(m.To)
 		}
-		return nil, false
+		return false
 	}
-	// A difference that stood in the round can still end at the next run of
-	// its check: a machine that lags gave the old record of a change that was
-	// put back, and that end is the notice of the move. Reported now, the
-	// moves would come beside an alert that is about to end; dropped, a
-	// change that is put back between two runs would leave no trace at all.
-	if !waiting && len(r.standing) > 0 {
-		r.pending, r.standing, r.ended = r.standing, map[string]bool{}, now
-		return nil, false
+	// A later run of an unsure check may still give the notice of the moves.
+	// Reported now, they could come beside an alert that is about to end;
+	// dropped, a change that is put back between two runs would leave no
+	// trace at all.
+	if len(r.unsure) > 0 {
+		s.wait = &wait{moves: r.moves, pending: r.unsure, ended: now}
+		return false
 	}
-	s.round = nil
 	s.hold(r.moves)
-	if len(s.held) == 0 {
-		return nil, false
+	return true
+}
+
+// judgeWait judges o for the wait. A run of a pending check that started at
+// or after the end of the round may give the notice; one that started at or
+// after the next own run of its check ends the wait for that check, with no
+// usable answer too. Only such a notice can explain the moves: a notice of
+// another check tells of another change. It reports whether the moves were
+// let go to be told.
+func (s *Schedule) judgeWait(k string, o obs.Observation, notice bool) bool {
+	w := s.wait
+	if next, ok := w.pending[k]; ok && !o.Start.Before(w.ended) {
+		if notice && w.noticed.IsZero() {
+			w.noticed = o.Start
+		}
+		if !o.Start.Before(next) {
+			delete(w.pending, k)
+		}
 	}
-	return s.report(now)
+	if !w.other && !w.noticed.IsZero() && o.Key.Kind == obs.KindSerial && !decide.Failed(o) && o.Start.After(w.noticed) {
+		s.wait = nil
+		for _, m := range w.moves {
+			s.know(m.To)
+		}
+		return false
+	}
+	if w.other || len(w.pending) == 0 && w.noticed.IsZero() {
+		s.wait = nil
+		s.hold(w.moves)
+		return true
+	}
+	return false
 }
 
 // hold adds moves to the held ones. A move to a known serial tells nothing
@@ -563,13 +664,13 @@ func (s *Schedule) report(now time.Time) ([]decide.Move, bool) {
 	return s.tell(), true
 }
 
-// Flush gives the moves that report holds back, and those of a round that
-// waits, and forgets them, for a stop: they live only in memory, so a stop
-// that kept them would never tell them.
+// Flush gives the moves that report holds back, and those that wait for the
+// next run of a check, and forgets them, for a stop: they live only in
+// memory, so a stop that kept them would never tell them.
 func (s *Schedule) Flush(now time.Time) []decide.Move {
-	if r := s.round; r != nil && !r.ended.IsZero() {
-		s.round = nil
-		s.hold(r.moves)
+	if w := s.wait; w != nil {
+		s.wait = nil
+		s.hold(w.moves)
 	}
 	moves := s.tell()
 	if len(moves) > 0 {

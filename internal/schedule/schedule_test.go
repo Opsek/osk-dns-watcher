@@ -631,7 +631,9 @@ func TestChangeOfARunThatStartedAtTheLastQuietSerialVerdictExplainsNothing(t *te
 	}
 }
 
-func TestFailedZoneRunStaysPendingUntilAUsableRun(t *testing.T) {
+// A failed run of a zone check counts for the round, which then waits for the
+// next run of that check.
+func TestFailedZoneRunHoldsTheRoundUntilTheNextRunOfItsCheck(t *testing.T) {
 	zone := schZoneKeys(t)
 	s := schMoved(t)
 	_, moves, ok := schEnd(t, s, schFailed(t, zone[0], schSec(8)), schSec(9))
@@ -662,6 +664,8 @@ func TestExplainedRoundStaysExplainedAfterAnotherMove(t *testing.T) {
 	}
 }
 
+// A move to the serial that the round's moves go to joins the round: every
+// zone check is pending again, and the moves are merged.
 func TestNewMoveMakesEveryZoneCheckPendingAgainAndMergesTheMoves(t *testing.T) {
 	zone := schZoneKeys(t)
 	apexA, apexNS, www := zone[0], zone[1], zone[2]
@@ -672,11 +676,8 @@ func TestNewMoveMakesEveryZoneCheckPendingAgainAndMergesTheMoves(t *testing.T) {
 	for _, k := range []obs.Key{apexA, apexNS} {
 		schEnd(t, s, schUsable(t, k, schSec(8)), schSec(9))
 	}
-	got := schSerialRuns(t, s, schSerialObs(t, schSec(14), 3, 3))
-	schWantMoves(t, got, [][]string{{
-		"10.53.0.11:53 ns1.corp.test. serial 2 until T0+7.1s, 3 since T0+14.1s",
-		"10.53.0.12:53 ns2.corp.test. serial 1 until T0+7.2s, 3 since T0+14.2s",
-	}})
+	got := schSerialRuns(t, s, schSerialObs(t, schSec(14), 2, 2))
+	schWantMoves(t, got, [][]string{{"10.53.0.12:53 ns2.corp.test. serial 1 until T0+7.2s, 2 since T0+14.2s"}})
 	schStart(t, s, schSec(15), apexA, apexNS)
 	schEnd(t, s, schUsable(t, www, schSec(8)), schSec(16))
 	schStart(t, s, schSec(16), www)
@@ -686,8 +687,8 @@ func TestNewMoveMakesEveryZoneCheckPendingAgainAndMergesTheMoves(t *testing.T) {
 	schWantJudged(t, "the apex A set", moves, ok, false, nil)
 	_, moves, ok = schEnd(t, s, schUsable(t, apexNS, schSec(15)), schSec(19))
 	schWantJudged(t, "the last zone check", moves, ok, true, []string{
-		"10.53.0.11:53 ns1.corp.test. serial 1 until T0+100ms, 3 since T0+14.1s",
-		"10.53.0.12:53 ns2.corp.test. serial 1 until T0+7.2s, 3 since T0+14.2s",
+		"10.53.0.11:53 ns1.corp.test. serial 1 until T0+100ms, 2 since T0+7.1s",
+		"10.53.0.12:53 ns2.corp.test. serial 1 until T0+7.2s, 2 since T0+14.2s",
 	})
 }
 
@@ -876,15 +877,16 @@ func TestRoundEmptiedByReplaceEndsAtTheNextJudged(t *testing.T) {
 	schWantJudged(t, "the serial run after Replace", moves, ok, true, schBothMoved)
 }
 
-// A failed run gives no notice, so its change explains nothing.
+// The check-failing alert of a failed run tells no change of the zone, so it
+// explains nothing.
 func TestFailedZoneRunGivesNoNotice(t *testing.T) {
 	zone := schZoneKeys(t)
 	s := schMoved(t)
 	schEnd(t, s, schUsable(t, zone[0], schSec(8)), schSec(9))
 	schEnd(t, s, schUsable(t, zone[1], schSec(8)), schSec(9))
-	change := decide.Change{Op: decide.OpOpen, Finding: decide.Finding{Rule: decide.RuleRecordSet, Check: zone[2]}, At: schSec(53)}
+	change := decide.Change{Op: decide.OpOpen, Finding: decide.Finding{Rule: decide.RuleCheckFailing, Check: zone[2]}, At: schSec(53)}
 	_, moves, ok := schEnd(t, s, schFailed(t, zone[2], schSec(8)), schSec(53), change)
-	schWantJudged(t, "a failed run with a change", moves, ok, false, nil)
+	schWantJudged(t, "a failed run with its check-failing alert", moves, ok, false, nil)
 	schStart(t, s, schSec(308), zone[2]) // its interval after its start at T0+8s
 	_, moves, ok = schEnd(t, s, schUsable(t, zone[2], schSec(308)), schSec(309))
 	schWantJudged(t, "the last pending check", moves, ok, true, schBothMoved)
@@ -1051,10 +1053,10 @@ func TestHeldMovesAreToldBeforeTheNoticeEnds(t *testing.T) {
 	}
 }
 
-// A zone check that has failed past its limit cannot see the zone. Its
-// check-failing alert tells of it, so the round stops waiting for it at the
-// run that passes the limit, and the move is reported.
-func TestZoneCheckBlindPastItsLimitNoLongerHoldsTheRound(t *testing.T) {
+// A zone check that gives no answer cannot see the zone. The round waits for
+// its next run only, not for the limit of its failures: the move is
+// reported when that run ends, one interval of the check after the round.
+func TestBlindZoneCheckHoldsTheRoundForOneRun(t *testing.T) {
 	iv := Defaults()
 	s := New(schBase(t), nil, iv)
 	schSettle(t, s)
@@ -1062,16 +1064,16 @@ func TestZoneCheckBlindPastItsLimitNoLongerHoldsTheRound(t *testing.T) {
 	blind := func(k obs.Key) bool { return k.String() == www.String() }
 	schDrive(t, s, schSec(15), 2, blind, schSerialKey(t))
 	// www fails from its run at T0+16s on; it runs every other-interval.
-	pastLimit := schSec(16).Add(iv.FailLimit(TierOther))
+	next := schSec(16).Add(iv.Other)
 	var reported time.Time
 	var moves []decide.Move
-	for at := schSec(16); at.Before(pastLimit.Add(iv.Other)) && reported.IsZero(); at = at.Add(time.Second) {
+	for at := schSec(16); at.Before(next.Add(iv.Other)) && reported.IsZero(); at = at.Add(time.Second) {
 		if r, _ := schDrive(t, s, at, 2, blind); len(r) > 0 {
 			reported, moves = at.Add(time.Second), r[0]
 		}
 	}
-	if want := pastLimit.Add(time.Second); !reported.Equal(want) {
-		t.Fatalf("the move was reported at %s, want at %s, when the run of www that passes its limit ends", schWhen(reported), schWhen(want))
+	if want := next.Add(time.Second); !reported.Equal(want) {
+		t.Fatalf("the move was reported at %s, want at %s, when the next run of www ends", schWhen(reported), schWhen(want))
 	}
 	if want := []string{
 		"10.53.0.11:53 ns1.corp.test. serial 1 until T0+100ms, 2 since T0+15.1s",
@@ -1089,11 +1091,30 @@ type schSeen struct {
 }
 
 type schRound struct {
-	pending  map[string]bool
-	moves    []schEntry
-	since    time.Time       // the quiet instant when the round was created
-	standing map[string]bool // zone checks whose run since the last move had an open record-set or zone alert
-	ended    time.Time       // zero while the zone checks run; else the end of the checks, and the round waits
+	pending map[string]bool
+	moves   []schEntry
+	since   time.Time // the quiet instant when the round was created
+	from    time.Time // the last move of an address new to the round: runs count from then
+	// unsure holds the zone checks whose run since the last move failed or had
+	// an open record-set or zone alert, with the start of their next own run.
+	unsure map[string]time.Time
+}
+
+// schWait is a round that ended with no notice and an unsure check.
+type schWait struct {
+	moves   []schEntry
+	pending map[string]time.Time // the unsure checks with no run from the start of their next own run on
+	ended   time.Time
+	noticed time.Time // the start of the first run of a pending check since ended with a notice; zero: none yet
+	other   bool      // a move to a new serial that none of moves goes to came
+}
+
+// schOther reports an entry with news to a serial that no entry of have goes
+// to.
+func schOther(have, entries []schEntry) bool {
+	return slices.ContainsFunc(entries, func(e schEntry) bool {
+		return e.news && !slices.ContainsFunc(have, func(x schEntry) bool { return x.move.To == e.move.To })
+	})
 }
 
 // schEntry is the moves of one address merged, as a round or the report
@@ -1134,10 +1155,15 @@ type schModel struct {
 	noticed    time.Time       // the latest start of a run of a zone check with a notice of its own
 	judgedOnce map[string]bool // the keys judged since the plan was made or replaced
 	early      int             // rounds that a notice started before their move explained
-	waits      int             // rounds that waited for the next run of a check whose difference stood
-	folds      int             // moves that joined a round that waited
-	waitEnds   int             // waits that a notice ended
+	waits      int             // rounds that waited for the next run of an unsure check
+	blind      int             // failed runs that made their check unsure
+	folds      int             // moves that joined a wait
+	others     int             // waits that a move to another new serial let go
+	splits     int             // rounds with no notice that a move to another new serial let go
+	flaps      int             // moves of an address that the round has, which start nothing again
+	waitEnds   int             // waits that a notice explained
 	round      *schRound
+	wait       *schWait
 	held       []schEntry // the moves of unexplained rounds not told yet
 	lastReport time.Time  // when moves were last told
 }
@@ -1241,7 +1267,7 @@ func (m *schModel) done(o obs.Observation, failed bool, now time.Time) (want Rep
 	if o.Key.Kind == obs.KindSerial {
 		want.Moves = m.serialRun(o, now)
 		// The serial is seen unchanged only when no earlier move waits.
-		want.Quiet = !failed && len(want.Moves) == 0 && m.round == nil && len(m.held) == 0
+		want.Quiet = !failed && len(want.Moves) == 0 && m.round == nil && m.wait == nil && len(m.held) == 0
 	}
 	return want, alt
 }
@@ -1295,20 +1321,46 @@ func (m *schModel) serialRun(o obs.Observation, now time.Time) []decide.Move {
 		return nil
 	}
 	m.moved = now
-	switch {
-	case m.round == nil:
+	if w := m.wait; w != nil {
+		// A move to a serial that a waiting move goes to, or to a known one,
+		// shows no other change: it joins the wait, which goes on as it was.
+		if !schOther(w.moves, entries) {
+			for _, e := range entries {
+				w.moves = schMergeEntry(w.moves, e)
+			}
+			m.folds++
+			return moves
+		}
+		w.other = true
+	}
+	// Another change while a round with no notice runs: the round's moves
+	// are told, and the move starts a round of its own.
+	if r := m.round; r != nil && m.wait == nil && !m.noticed.After(r.since) && schOther(r.moves, entries) {
+		m.wait = &schWait{moves: r.moves, other: true}
+		m.round = nil
+		m.splits++
+	}
+	if m.round == nil {
 		m.round = &schRound{since: m.quiet}
-	case !m.round.ended.IsZero():
-		// The waiting moves join the round of this move, with their window.
-		m.folds++
 	}
+	r := m.round
+	// Only an address that is new to the round makes every zone check run
+	// again for it; a further move of one it has, as a flapping address
+	// gives, does not.
+	fresh := slices.ContainsFunc(entries, func(e schEntry) bool {
+		return !slices.ContainsFunc(r.moves, func(x schEntry) bool { return x.move.Server.Addr == e.move.Server.Addr })
+	})
 	for _, e := range entries {
-		m.round.moves = schMergeEntry(m.round.moves, e)
+		r.moves = schMergeEntry(r.moves, e)
 	}
-	m.round.pending, m.round.standing, m.round.ended = map[string]bool{}, map[string]bool{}, time.Time{}
+	if !fresh {
+		m.flaps++
+		return moves
+	}
+	r.pending, r.unsure, r.from = map[string]bool{}, map[string]time.Time{}, now
 	for i, c := range m.plan {
 		if c.Zone {
-			m.round.pending[m.keys[i]] = true
+			r.pending[m.keys[i]] = true
 		}
 	}
 	return moves
@@ -1334,7 +1386,6 @@ type schVerdict struct {
 	explainedEnded bool
 	held           bool // unexplained moves wait: the last report is less than an other-interval ago
 	flushed        bool // a quiet serial run told the moves that waited
-	excused        bool // a zone check past its failure limit left the round
 	nothingNew     bool // an unexplained round ended, and no address has news to tell
 }
 
@@ -1360,75 +1411,108 @@ func (m *schModel) judged(o obs.Observation, failed, moved bool, open []decide.F
 	if !known {
 		return schVerdict{}
 	}
-	// The first usable run of a check after the plan was made gives no
-	// notice: it may have seen a change that came before the service.
+	// Until the first usable run of a check after the plan was made, a run
+	// gives no notice: it may have seen a change that came before the
+	// service. A failed run after it may: the sim's changes of a failed run
+	// stand for the zone alert of a referral.
 	first := !m.judgedOnce[k]
 	m.judgedOnce[k] = m.judgedOnce[k] || !failed
-	if c.Zone && !first && !failed && schExplains(changes) && o.Start.After(m.noticed) {
+	notice := c.Zone && !first && schExplains(changes)
+	if notice && o.Start.After(m.noticed) {
 		m.noticed = o.Start
 	}
 	if o.Key.Kind == obs.KindSerial && !moved && !failed {
 		m.quiet = now
 	}
-	if r := m.round; r != nil {
-		// While the round waits, only a run that started at or after the end
-		// of its zone checks counts.
-		waiting := !r.ended.IsZero()
-		if c.Zone && !o.Start.Before(m.moved) && !o.Start.Before(r.ended) && !failed && r.pending[k] {
-			delete(r.pending, k)
-			if !waiting && schStands(k, open) {
-				r.standing[k] = true
+	var v schVerdict
+	if m.round != nil || m.wait != nil {
+		inRound, told := m.round != nil, false
+		if w := m.wait; w != nil {
+			// Any run of a pending check since the wait began may give the
+			// notice; only its next own run ends the wait without one.
+			if next, ok := w.pending[k]; ok && !o.Start.Before(w.ended) {
+				if notice && w.noticed.IsZero() {
+					w.noticed = o.Start
+				}
+				if !o.Start.Before(next) {
+					delete(w.pending, k)
+				}
 			}
-		}
-		excused := false
-		if since, ok := m.series[k]; r.pending[k] && failed && ok && now.Sub(since) >= m.limit(c.Tier) {
-			delete(r.pending, k)
-			excused = true
-		}
-		// A notice that started after the serial was last quiet, before the
-		// round was created, belongs to the change of the round, whether it
-		// came before or after the move. It ends a wait at once.
-		explained := m.noticed.After(r.since)
-		if len(r.pending) > 0 && !(waiting && explained) {
-			return schVerdict{excused: excused}
-		}
-		if explained {
-			m.round = nil
-			if m.noticed.Before(m.moved) {
-				m.early++
-			}
-			if waiting {
+			switch {
+			// A notice of a waited check explains the moves once a serial run
+			// that started after it shows that no other change came.
+			case !w.other && !w.noticed.IsZero() && o.Key.Kind == obs.KindSerial && !failed && o.Start.After(w.noticed):
+				m.wait = nil
 				m.waitEnds++
+				v.explainedEnded = true
+				for _, e := range w.moves {
+					m.known[e.move.To] = true
+				}
+			case w.other || len(w.pending) == 0 && w.noticed.IsZero():
+				m.wait = nil
+				if w.other {
+					m.others++
+				}
+				m.hold(w.moves)
+				told = true
 			}
-			for _, e := range r.moves {
-				m.known[e.move.To] = true
+		}
+		if r := m.round; inRound {
+			// A failed run counts too: it saw nothing, and its check is unsure.
+			if c.Zone && !o.Start.Before(r.from) && r.pending[k] {
+				delete(r.pending, k)
+				if failed || schStands(k, open) {
+					r.unsure[k] = o.Start.Add(c.Interval)
+				}
+				if failed {
+					m.blind++
+				}
 			}
-			return schVerdict{explainedEnded: true, excused: excused}
+			if len(r.pending) == 0 {
+				m.round = nil
+				switch {
+				// A notice that started after the serial was last quiet,
+				// before the round was created, belongs to the change of the
+				// round, whether it came before or after the move.
+				case m.noticed.After(r.since):
+					if m.noticed.Before(m.moved) {
+						m.early++
+					}
+					v.explainedEnded = true
+					for _, e := range r.moves {
+						m.known[e.move.To] = true
+					}
+				case len(r.unsure) > 0:
+					m.wait = &schWait{moves: r.moves, pending: r.unsure, ended: now}
+					m.waits++
+				default:
+					m.hold(r.moves)
+					told = true
+				}
+			}
 		}
-		// A difference that stood may end at the next run of its check.
-		if !waiting && len(r.standing) > 0 {
-			r.pending, r.standing, r.ended = r.standing, map[string]bool{}, now
-			m.waits++
-			return schVerdict{excused: excused}
+		if told {
+			if len(m.held) == 0 {
+				return schVerdict{nothingNew: true}
+			}
+			return m.told(now)
 		}
-		m.round = nil
-		m.hold(r.moves)
-		if len(m.held) == 0 {
-			return schVerdict{excused: excused, nothingNew: true}
+		// Only the serial run that lets a notice explain a wait goes on as a
+		// serial run with nothing waiting.
+		if inRound || m.wait != nil {
+			return v
 		}
-		v := m.told(now)
-		v.excused = excused
-		return v
 	}
 	if o.Key.Kind != obs.KindSerial || moved || failed {
-		return schVerdict{}
-	}
-	if len(m.held) > 0 {
-		v := m.told(now)
-		v.flushed = v.ok
 		return v
 	}
-	return schVerdict{ok: m.lastReport.IsZero() || now.Sub(m.lastReport) >= m.iv.Other}
+	if len(m.held) > 0 {
+		told := m.told(now)
+		told.flushed, told.explainedEnded = told.ok, v.explainedEnded
+		return told
+	}
+	v.ok = m.lastReport.IsZero() || now.Sub(m.lastReport) >= m.iv.Other
+	return v
 }
 
 // hold merges moves into the held ones. Only an address with news that is
@@ -1449,9 +1533,9 @@ func (m *schModel) hold(moves []schEntry) {
 // flush is Flush: the held moves and those of a round that waits are told,
 // with no bound.
 func (m *schModel) flush(now time.Time) []decide.Move {
-	if r := m.round; r != nil && !r.ended.IsZero() {
-		m.round = nil
-		m.hold(r.moves)
+	if w := m.wait; w != nil {
+		m.wait = nil
+		m.hold(w.moves)
 	}
 	var moves []decide.Move
 	for _, e := range m.held {
@@ -1474,20 +1558,22 @@ func (m *schModel) replace(plan []Check) {
 	}
 	clear(m.start)
 	clear(m.judgedOnce)
+	left := func(k string) bool {
+		c, in := m.find(k)
+		return !in || !c.Zone
+	}
 	if m.round != nil {
-		for _, set := range []map[string]bool{m.round.pending, m.round.standing} {
-			for k := range set {
-				if c, in := m.find(k); !in || !c.Zone {
-					delete(set, k)
-				}
-			}
-		}
+		maps.DeleteFunc(m.round.pending, func(k string, _ bool) bool { return left(k) })
+		maps.DeleteFunc(m.round.unsure, func(k string, _ time.Time) bool { return left(k) })
+	}
+	if m.wait != nil {
+		maps.DeleteFunc(m.wait.pending, func(k string, _ time.Time) bool { return left(k) })
 	}
 }
 
 type schCounts struct {
-	capped, moves, unexplained, explained, replaced, quiet, series, held, flushed, excused, early, nothingNew int
-	waits, folds, waitEnds, stops                                                                             int
+	capped, moves, unexplained, explained, replaced, quiet, series, held, flushed, early, nothingNew int
+	waits, blind, folds, others, splits, flaps, waitEnds, stops                                      int
 }
 
 type schInFlight struct {
@@ -1511,6 +1597,7 @@ type schSim struct {
 	alerts  map[string]decide.Rule // the open alert of each check, as decide is given it
 	n       *schCounts
 	kit     *schKit
+	still   bool // the serial no longer moves
 }
 
 func (sim *schSim) fail(format string, args ...any) {
@@ -1622,7 +1709,13 @@ func (sim *schSim) serialAnswer(addr string) (obs.Result, bool) {
 	if seen, ok := sim.m.serials[addr]; ok {
 		serial = seen.serial
 	}
-	if rng.IntN(10) == 0 {
+	// More moves while moves wait and no notice came: each joins the wait or
+	// lets it go.
+	odds := 10
+	if w := sim.m.wait; w != nil && w.noticed.IsZero() {
+		odds = 3
+	}
+	if rng.IntN(odds) == 0 && !sim.still {
 		serial = uint32(1 + rng.IntN(4))
 	}
 	return sim.kit.soa[serial], true
@@ -1655,6 +1748,17 @@ func (sim *schSim) observation(k obs.Key, start time.Time) (obs.Observation, boo
 
 func (sim *schSim) changes(k obs.Key) []decide.Change {
 	rng := sim.rng
+	// Once the serial is still, no notice comes: only the runs themselves
+	// may end what waits.
+	if sim.still {
+		return nil
+	}
+	// The next run of a check that moves wait for often ends its alert.
+	if w := sim.m.wait; w != nil {
+		if _, waited := w.pending[k.String()]; waited && rng.IntN(2) == 0 {
+			return []decide.Change{{Op: decide.OpResolve, Finding: decide.Finding{Rule: decide.RuleRecordSet, Check: k}, At: sim.now}}
+		}
+	}
 	if rng.IntN(10) < 7 {
 		return nil
 	}
@@ -1753,7 +1857,7 @@ func (sim *schSim) finish() {
 	for _, c := range []struct {
 		hit bool
 		n   *int
-	}{{v.held, &sim.n.held}, {v.flushed, &sim.n.flushed}, {v.excused, &sim.n.excused}, {v.nothingNew, &sim.n.nothingNew}} {
+	}{{v.held, &sim.n.held}, {v.flushed, &sim.n.flushed}, {v.nothingNew, &sim.n.nothingNew}} {
 		if c.hit {
 			*c.n++
 		}
@@ -1840,12 +1944,29 @@ func TestScheduleProperty(t *testing.T) {
 			}
 			sim.checkNext()
 		}
-		n.waits, n.folds, n.waitEnds = n.waits+sim.m.waits, n.folds+sim.m.folds, n.waitEnds+sim.m.waitEnds
+		// Once the serial stops moving, every round and every wait ends, with
+		// no notice at all: no move waits for good. A wait lasts up to one
+		// interval of its check.
+		sim.still = true
+		for ; (sim.m.round != nil || sim.m.wait != nil) && sim.act < 3000; sim.act++ {
+			if sim.act%2 == 0 {
+				sim.jump()
+			} else {
+				sim.finish()
+			}
+			sim.checkNext()
+		}
+		if sim.m.round != nil || sim.m.wait != nil {
+			sim.fail("the serial stopped moving, and a round or a wait never ended: round %+v, wait %+v", sim.m.round, sim.m.wait)
+		}
+		n.waits, n.blind, n.folds = n.waits+sim.m.waits, n.blind+sim.m.blind, n.folds+sim.m.folds
+		n.others, n.splits, n.waitEnds = n.others+sim.m.others, n.splits+sim.m.splits, n.waitEnds+sim.m.waitEnds
+		n.flaps += sim.m.flaps
 	}
 	t.Logf("seed %d: %+v", schSeed, *n)
 	if n.capped == 0 || n.moves == 0 || n.unexplained == 0 || n.explained == 0 || n.replaced == 0 || n.quiet == 0 || n.series == 0 ||
-		n.held == 0 || n.flushed == 0 || n.excused == 0 || n.early == 0 || n.nothingNew == 0 ||
-		n.waits == 0 || n.folds == 0 || n.waitEnds == 0 || n.stops == 0 {
+		n.held == 0 || n.flushed == 0 || n.early == 0 || n.nothingNew == 0 ||
+		n.waits == 0 || n.blind == 0 || n.folds == 0 || n.others == 0 || n.splits == 0 || n.flaps == 0 || n.waitEnds == 0 || n.stops == 0 {
 		t.Fatalf("seed %d: the cases miss a kind of event: %+v", schSeed, *n)
 	}
 }

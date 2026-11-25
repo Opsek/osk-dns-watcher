@@ -2962,10 +2962,10 @@ func TestRunZoneChangedShowsTheLastQuietSerialRun(t *testing.T) {
 
 // Each domain has its own serial and rounds: a move of each opens the
 // zone-changed alert of that domain, and a zone check of other.test. that
-// never gets an answer holds its round only until the limit of its
-// failures. Neither file has a zone check that gives an answer: in the fake
-// world such a check shows a zone finding that stands, and its open alert
-// would hold every move until the next run of that check.
+// never gets an answer holds its round only until its next run, not until
+// the limit of its failures. Neither file has a zone check that gives an
+// answer: in the fake world such a check shows a zone finding that stands,
+// and its open alert would hold every move until the next run of that check.
 func TestRunZoneChangedOfEachDomainAndABlindZoneCheck(t *testing.T) {
 	var corp, other atomic.Uint32
 	corp.Store(1)
@@ -2976,23 +2976,30 @@ func TestRunZoneChangedOfEachDomainAndABlindZoneCheck(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state")
 	svc := runStart(t, svcTwo(t, s, fileA, fileB, state, runIntervals("5s", "1h", "1h", "5s"))...)
 	blind := "records other.test. blind.other.test. A"
-	firstBlind, _ := svc.wait(t, "the first run of the blind check", 0, time.Now().Add(runPatience), runRunOf(blind))
+	svc.wait(t, "the first run of the blind check", 0, time.Now().Add(runPatience), runRunOf(blind))
 	svc.wait(t, "the first serial run of other.test.", 0, time.Now().Add(runPatience), runRunOf("serial other.test. other.test. SOA"))
 	svc.wait(t, "the first serial run of corp.test.", 0, time.Now().Add(runPatience), runRunOf(runSerialKey))
-	fb, _, _ := runParse(firstBlind.text)
 	corp.Store(2)
 	other.Store(2)
 	moved := time.Now()
 	a, _ := svc.wait(t, "the zone-changed alert of corp.test.", 0, moved.Add(5*time.Second+3750*time.Millisecond+2*time.Second),
 		runIs("alert open low zone-changed corp.test."))
-	b, _ := svc.wait(t, "the zone-changed alert of other.test.", 0, fb.start.Add(15*time.Second+5*time.Second+3750*time.Millisecond+3*time.Second),
-		runIs("alert open low zone-changed other.test."))
+	seen, i := svc.wait(t, "the move of other.test.", 0, moved.Add(5*time.Second+3750*time.Millisecond+2*time.Second),
+		func(text string) bool {
+			return strings.HasPrefix(text, "moved other.test. "+s.addr+" ") && strings.HasSuffix(text, " serial 1 to 2")
+		})
+	inRound, j := svc.wait(t, "the run of the blind check in the round", i, time.Now().Add(runPatience), runStartedAfter(blind, seen.at))
+	r, _, _ := runParse(inRound.text)
+	_, j = svc.wait(t, "the next run of the blind check", j+1, time.Now().Add(runPatience), runStartedAfter(blind, r.start))
+	b, k := svc.wait(t, "the zone-changed alert of other.test.", i, time.Now().Add(runPatience), runIs("alert open low zone-changed other.test."))
 	lines := svc.stop(t)
 	if a.domain != "corp.test." || b.domain != "other.test." {
 		t.Errorf("the zone-changed alerts name the domains %q and %q", a.domain, b.domain)
 	}
-	if b.at.Before(fb.start.Add(15 * time.Second)) {
-		t.Errorf("the round of other.test. ended at %s, before the blind check had failed for its limit of 15s from %s", b.at, fb.start)
+	// The alert comes right after the next run of the blind check, before a
+	// later run of it.
+	if k < j || slices.ContainsFunc(lines[j+1:k], func(l runLine) bool { return runRunOf(blind)(l.text) }) {
+		t.Errorf("the zone-changed alert of other.test. did not come right after the next run of the blind check:\n%s", runDump(lines[i:]))
 	}
 	for _, l := range lines {
 		if c, ok, _ := runParse(l.text); ok && c.key == blind && c.result == "ok" {

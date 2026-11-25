@@ -205,25 +205,49 @@ func TestNoticeThatStartedBeforeTheMoveAndIsJudgedAfterItExplainsTheRound(t *tes
 	}
 }
 
-// A failed run gives no notice, in either order.
-func TestFailedRunWithAChangeGivesNoNotice(t *testing.T) {
+// A failed run can still tell a change of the zone, as the zone alert of a
+// referral to a server that does not answer does: its notice explains the
+// move, in either order. That the check fails tells no change: a change of
+// check-failing, in a failed run or in the usable run that ends it, explains
+// nothing.
+func TestFailedRunExplainsOnlyByANoticeOfTheZone(t *testing.T) {
 	zone := schZoneKeys(t)
-	fail := func(t *testing.T, s *Schedule) {
-		_, moves, ok := schEnd(t, s, schFailed(t, zone[0], schSec(7)), schSec(9), rndOwn(zone[0]))
-		schWantJudged(t, "a failed run with a change", moves, ok, false, nil)
+	for _, c := range []struct {
+		name      string
+		failed    bool
+		change    decide.Change
+		explained bool
+	}{
+		{"zone alert", true, rndChange(decide.RuleZone, decide.OpOpen, zone[0]), true},
+		{"check-failing opened", true, rndChange(decide.RuleCheckFailing, decide.OpOpen, zone[0]), false},
+		{"check-failing kept", true, rndChange(decide.RuleCheckFailing, decide.OpUpdate, zone[0]), false},
+		{"check-failing ended", false, rndChange(decide.RuleCheckFailing, decide.OpResolve, zone[0]), false},
+	} {
+		run := func(t *testing.T, s *Schedule) {
+			o := schFailed(t, zone[0], schSec(7))
+			if !c.failed {
+				o = schUsable(t, zone[0], schSec(7))
+			}
+			_, moves, ok := schEnd(t, s, o, schSec(9), c.change)
+			schWantJudged(t, "the run with the change", moves, ok, false, nil)
+		}
+		var want []string
+		if !c.explained {
+			want = rndBoth(schT0, 1, schSec(7), 2)
+		}
+		t.Run(c.name+", before the move", func(t *testing.T) {
+			s := rndNew(t)
+			run(t, s)
+			rndMoveRun(t, s, schSec(7), 2, 2, 2)
+			rndRound(t, s, "the round", schSec(8), want)
+		})
+		t.Run(c.name+", after the move", func(t *testing.T) {
+			s := rndNew(t)
+			rndMoveRun(t, s, schSec(7), 2, 2, 2)
+			run(t, s)
+			rndRound(t, s, "the round", schSec(8), want)
+		})
 	}
-	t.Run("before the move", func(t *testing.T) {
-		s := rndNew(t)
-		fail(t, s)
-		rndMoveRun(t, s, schSec(7), 2, 2, 2)
-		rndRound(t, s, "the round", schSec(8), rndBoth(schT0, 1, schSec(7), 2))
-	})
-	t.Run("after the move", func(t *testing.T) {
-		s := rndNew(t)
-		rndMoveRun(t, s, schSec(7), 2, 2, 2)
-		fail(t, s)
-		rndRound(t, s, "the round", schSec(8), rndBoth(schT0, 1, schSec(7), 2))
-	})
 }
 
 // The first run of a check that is judged after New may have seen a change

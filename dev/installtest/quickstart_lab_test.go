@@ -126,7 +126,7 @@ func qsMain(m *testing.M) int {
 	}
 	if after, err := qsWitness(decoy); err != nil {
 		problems = append(problems, err.Error())
-	} else if after != before {
+	} else if sortedLines(after) != sortedLines(before) {
 		problems = append(problems, fmt.Sprintf("the project %s changed during the tests; before:\n%s\nafter:\n%s", qsOther, before, after))
 	}
 	if qsReport(append(problems, qsDecoyDown())...) != 0 {
@@ -1100,4 +1100,11 @@ func qsRelease(t *testing.T, tag string) {
 	t.Helper()
 	qsGit(t, qsOwner, "-c", "gpg.format=ssh", "-c", "user.signingkey="+qsKey, "tag", "-s", "-m", "osk-dns-watcher "+strings.TrimPrefix(tag, "v"), tag)
 	qsGit(t, qsOwner, "push", "-q", "origin", "HEAD", tag)
+}
+
+// sortedLines gives the lines of s in order: docker lists images in no fixed order.
+func sortedLines(s string) string {
+	l := strings.Split(s, "\n")
+	slices.Sort(l)
+	return strings.Join(l, "\n")
 }

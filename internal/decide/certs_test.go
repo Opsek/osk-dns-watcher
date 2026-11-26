@@ -79,17 +79,39 @@ func crtShow(fs []Finding) string {
 	return b.String()
 }
 
+// crtSameFindings compares the findings without the certificate lines of
+// their Value; the property test and the tests of news check those.
 func crtSameFindings(t *testing.T, what string, got, want []Finding) {
 	t.Helper()
 	if len(got) == 0 && len(want) == 0 {
 		return
 	}
-	if !reflect.DeepEqual(got, want) {
+	if got, want := crtTexts(got), crtTexts(want); !reflect.DeepEqual(got, want) {
 		t.Errorf("%s:\n got %s\n want %s", what, crtShow(got), crtShow(want))
 	}
 }
 
-// ---- the oracle: F2 to F4, written from the text, climbing with File.Find ----
+// crtTexts gives the findings with the certificate lines cut from Value.
+func crtTexts(fs []Finding) []Finding {
+	out := slices.Clone(fs)
+	for i := range out {
+		lines := strings.Split(out[i].Value, "\n")
+		lines = slices.DeleteFunc(lines, func(l string) bool { return strings.HasPrefix(l, "certificate ") })
+		out[i].Value = strings.Join(lines, "\n")
+	}
+	return out
+}
+
+// crtCertLine is the line that Value holds for i, written again.
+func crtCertLine(i obs.Issuance) string {
+	sha := i.SHA256
+	if sha == "" {
+		sha = "-"
+	}
+	return "certificate " + i.ID + " " + sha + " " + i.NotBefore.UTC().Format(time.RFC3339) + " " + i.Issuer.Name
+}
+
+// ---- the oracle: the three rules written again, climbing with File.Find ----
 
 func crtIsWild(n dnswire.Name) bool {
 	l := n.Labels()
@@ -114,6 +136,7 @@ func crtOracle(f *expect.File, c obs.Certificates) []Finding {
 		certNames[n.Key()] = true
 	}
 	var issuerSeen, certSeen, hostSeen, parts []string
+	var issuerCerts, certCerts, hostCerts []string
 	issuerLinesFail := false
 	for _, iss := range c.Issuances {
 		for _, n := range iss.Names {
@@ -133,6 +156,7 @@ func crtOracle(f *expect.File, c obs.Certificates) []Finding {
 				}
 			}
 			if !caaOK || !linesOK {
+				issuerCerts = append(issuerCerts, crtCertLine(iss))
 				if len(iss.Issuer.CAA) > 0 {
 					issuerSeen = append(issuerSeen, crtText(n)+" from "+strings.Join(iss.Issuer.CAA, ","))
 				} else {
@@ -147,9 +171,11 @@ func crtOracle(f *expect.File, c obs.Certificates) []Finding {
 			}
 			if wild && !certNames[n.Key()] {
 				certSeen = append(certSeen, crtText(n))
+				certCerts = append(certCerts, crtCertLine(iss))
 			}
 			if !wild && !known[n.Key()] {
 				hostSeen = append(hostSeen, crtText(n))
+				hostCerts = append(hostCerts, crtCertLine(iss))
 			}
 		}
 	}
@@ -157,7 +183,7 @@ func crtOracle(f *expect.File, c obs.Certificates) []Finding {
 		parts = append(parts, "issuer "+strings.Join(f.Issuers, " "))
 	}
 	var out []Finding
-	mk := func(rule Rule, expected string, texts []string) {
+	mk := func(rule Rule, expected string, texts, certs []string) {
 		if len(texts) == 0 {
 			return
 		}
@@ -165,16 +191,18 @@ func crtOracle(f *expect.File, c obs.Certificates) []Finding {
 		texts = slices.Compact(texts)
 		x := crtF(rule, expected, texts...)
 		x.Check = c.Key
+		slices.Sort(certs)
+		x.Value += "\n" + strings.Join(slices.Compact(certs), "\n")
 		out = append(out, x)
 	}
 	slices.Sort(parts)
-	mk(RuleIssuer, strings.Join(slices.Compact(parts), "; "), issuerSeen)
-	mk(RuleCertName, "", certSeen)
-	mk(RuleHostnames, "", hostSeen)
+	mk(RuleIssuer, strings.Join(slices.Compact(parts), "; "), issuerSeen, issuerCerts)
+	mk(RuleCertName, "", certSeen, certCerts)
+	mk(RuleHostnames, "", hostSeen, hostCerts)
 	return out
 }
 
-// crtClimb is the CAA climb of F2 with File.Find: it gives whether some
+// crtClimb is the CAA climb with File.Find: it gives whether some
 // alternative of the governing line names the authority, and the Expected part.
 func crtClimb(f *expect.File, base dnswire.Name, wild bool, caa []string) (bool, string) {
 	for m := base; ; m = m.Parent() {
@@ -234,7 +262,7 @@ func TestCertificatesKindGivesNoFindingInFindings(t *testing.T) {
 	}
 }
 
-// ---- rows of F2 to F4 ----
+// ---- rows of the three rules ----
 
 const (
 	crtEvil = "evil.test"
@@ -547,12 +575,15 @@ func TestCertificateRulesProperty(t *testing.T) {
 			seenRule[x.Rule-RuleIssuer]++
 		}
 
+		sameIn := func(what string, before, after []Finding) {
+			t.Helper()
+			if !(len(before) == 0 && len(after) == 0) && !reflect.DeepEqual(before, after) {
+				fail("%s changed the findings:\n before %s\n after %s", what, crtShow(before), crtShow(after))
+			}
+		}
 		same := func(what string, c2 obs.Certificates) {
 			t.Helper()
-			got2 := CertificateFindings(f, c2)
-			if !(len(got) == 0 && len(got2) == 0) && !reflect.DeepEqual(got, got2) {
-				fail("%s changed the findings:\n before %s\n after %s", what, crtShow(got), crtShow(got2))
-			}
+			sameIn(what, got, CertificateFindings(f, c2))
 		}
 		shuffled := c
 		shuffled.Issuances = slices.Clone(c.Issuances)
@@ -564,7 +595,8 @@ func TestCertificateRulesProperty(t *testing.T) {
 		renewed := c
 		renewed.Issuances = slices.Clone(c.Issuances)
 		renewed.Issuances = append(renewed.Issuances, crtRenewed(c.Issuances[g.rng.IntN(len(c.Issuances))], 5000+int(seed)))
-		same("a renewal", renewed)
+		// A renewal adds the line of its certificate; the texts stay.
+		sameIn("a renewal", crtTexts(got), crtTexts(CertificateFindings(f, renewed)))
 
 		outside := c
 		outside.Issuances = slices.Clone(c.Issuances)
@@ -615,24 +647,31 @@ func crtShape(t *testing.T, seed uint64, c obs.Certificates, got []Finding, fail
 		if len(texts) == 0 || !slices.IsSorted(texts) || len(slices.Compact(slices.Clone(texts))) != len(texts) {
 			fail("the Seen texts of %v are not sorted and unique: %q", x.Rule, texts)
 		}
-		if x.Value != strings.Join(texts, "\n") {
-			fail("Value of %v is %q, not the texts joined", x.Rule, x.Value)
+		names, certs, _ := strings.Cut(x.Value, "\ncertificate ")
+		if names != strings.Join(texts, "\n") || certs == "" {
+			fail("Value of %v is %q, not the texts joined and then the certificates", x.Rule, x.Value)
+		}
+		for _, l := range strings.Split("certificate "+certs, "\n") {
+			if !strings.HasPrefix(l, "certificate ") {
+				fail("Value of %v has a line %q that names no certificate after the texts", x.Rule, l)
+			}
 		}
 		for _, i := range c.Issuances {
 			for _, bad := range []string{i.ID, i.TBS, i.NotAfter.Format(time.RFC3339), i.NotBefore.Format(time.RFC3339), "2026"} {
-				if strings.Contains(x.Value, bad) || strings.Contains(x.Expected, bad) {
-					fail("a text of %v holds %q", x.Rule, bad)
+				if strings.Contains(strings.Join(texts, "\n"), bad) || strings.Contains(x.Expected, bad) {
+					fail("a Seen text or Expected of %v holds %q", x.Rule, bad)
 				}
 			}
 		}
 	}
 }
 
-// ---- F5: DecideCertificates ----
+// ---- DecideCertificates ----
 
-// crtNews is "changed" of F5.5, written again: a new Expected part is news
-// for issuer, any other Expected change is news for the rest, and a new
-// Value line is news.
+// crtNews is the news of an open finding written again: a new Expected part
+// is news for issuer, any other Expected change is news for the rest, and a
+// new Value line is news. A certificate line counts by its id, and not at
+// all for hostnames.
 func crtNews(was, f Finding) bool {
 	if was.Severity != f.Severity {
 		return true
@@ -647,8 +686,21 @@ func crtNews(was, f Finding) bool {
 	} else if was.Expected != f.Expected {
 		return true
 	}
-	old := strings.Split(was.Value, "\n")
-	for _, l := range strings.Split(f.Value, "\n") {
+	compared := func(value string) []string {
+		var out []string
+		for _, l := range strings.Split(value, "\n") {
+			fields := strings.Fields(l)
+			switch {
+			case len(fields) < 2 || fields[0] != "certificate":
+				out = append(out, l)
+			case f.Rule != RuleHostnames:
+				out = append(out, "certificate "+fields[1])
+			}
+		}
+		return out
+	}
+	old := compared(was.Value)
+	for _, l := range compared(f.Value) {
 		if !slices.Contains(old, l) {
 			return true
 		}
@@ -762,11 +814,19 @@ func crtScenario(t *testing.T) (*expect.File, obs.Certificates, []Finding) {
 	c := crtCerts(true,
 		crtIss(1, "Other CA", crtCAAOf(crtEvil), "www.corp.test."),
 		crtIss(2, "Lab CA", crtCAAOf(crtCA), "*.corp.test.", "dev.corp.test.", "mail.corp.test."))
-	return f, c, []Finding{
+	return f, c, crtWithCerts(t, f, c,
 		crtF(RuleIssuer, crtApexPart, "www.corp.test. from evil.test"),
 		crtF(RuleCertName, "", "*.corp.test."),
-		crtF(RuleHostnames, "", "dev.corp.test.", "mail.corp.test."),
-	}
+		crtF(RuleHostnames, "", "dev.corp.test.", "mail.corp.test."))
+}
+
+// crtWithCerts checks that c gives the findings want, and gives them with
+// the lines of their certificates.
+func crtWithCerts(t *testing.T, f *expect.File, c obs.Certificates, want ...Finding) []Finding {
+	t.Helper()
+	got := CertificateFindings(f, c)
+	crtSameFindings(t, "the findings of the scenario", got, want)
+	return got
 }
 
 func crtIn(f *expect.File, c obs.Certificates, open ...Finding) CertInput {
@@ -830,9 +890,6 @@ func TestDecideCertificatesResolvesWhenCompleteAndTheFindingIsGone(t *testing.T)
 func TestDecideCertificatesSendsNothingForTheSameFindings(t *testing.T) {
 	f, c, found := crtScenario(t)
 	decSameChanges(t, DecideCertificates(crtIn(f, c, found...)), nil)
-	// A renewal of every certificate: a new id, hash and dates, the same names.
-	c.Issuances = append(c.Issuances, crtRenewed(c.Issuances[0], 90), crtRenewed(c.Issuances[1], 91))
-	decSameChanges(t, DecideCertificates(crtIn(f, c, found...)), nil)
 }
 
 func TestDecideCertificatesUsesOnlyTheOpenAlertsOfItsCheck(t *testing.T) {
@@ -862,9 +919,10 @@ func TestDecideCertificatesUpdatesOnNews(t *testing.T) {
 	c := crtCerts(true,
 		crtIss(1, "E", crtCAAOf(crtEvil), "corp.test.", "www.corp.test.", "dev.corp.test.", "mail.corp.test."))
 	p1, p2 := crtApexPart, `www.corp.test. CAA 0 issue "ca2.test"`
-	now := crtF(RuleIssuer, p1+"; "+p2, "corp.test. from evil.test", "dev.corp.test. from evil.test", "mail.corp.test. from evil.test", "www.corp.test. from evil.test")
-	hosts := crtF(RuleHostnames, "", "dev.corp.test.", "mail.corp.test.")
-	crtSameFindings(t, "scenario", CertificateFindings(f, c), []Finding{now, hosts})
+	found := crtWithCerts(t, f, c,
+		crtF(RuleIssuer, p1+"; "+p2, "corp.test. from evil.test", "dev.corp.test. from evil.test", "mail.corp.test. from evil.test", "www.corp.test. from evil.test"),
+		crtF(RuleHostnames, "", "dev.corp.test.", "mail.corp.test."))
+	now, hosts := found[0], found[1]
 
 	with := func(f Finding, mut func(*Finding)) Finding { mut(&f); return f }
 	for _, row := range []struct {
@@ -915,8 +973,7 @@ func TestDecideCertificatesUpdatesOnNews(t *testing.T) {
 func TestDecideCertificatesRestartKeepsQuiet(t *testing.T) {
 	f := decFile(t, "domain corp.test.", crtApexLine, crtWWWLine)
 	all := crtCerts(true, crtIss(1, "Lab CA", crtCAAOf(crtCA), "a.corp.test.", "b.corp.test.", "c.corp.test."))
-	open := crtF(RuleHostnames, "", "a.corp.test.", "b.corp.test.", "c.corp.test.")
-	crtSameFindings(t, "listing", CertificateFindings(f, all), []Finding{open})
+	open := crtWithCerts(t, f, all, crtF(RuleHostnames, "", "a.corp.test.", "b.corp.test.", "c.corp.test."))[0]
 
 	// The restarted source knows one certificate and has not seen an empty page.
 	partial := crtCerts(false, crtIss(1, "Lab CA", crtCAAOf(crtCA), "a.corp.test."))
@@ -1006,4 +1063,20 @@ func TestDecideCertificatesCheckFailing(t *testing.T) {
 		in.Certificates.Usable = false
 		decSameChanges(t, DecideCertificates(in), nil)
 	})
+}
+
+// Value ends with one line for each certificate behind the finding, in octet
+// order: its id, its hash or "-", its start and its authority.
+func TestCertificateFindingsValueEndsWithTheCertificates(t *testing.T) {
+	f := decFile(t, "domain corp.test.", crtApexLine, crtWWWLine)
+	a := crtIss(7, "Lab CA two", crtCAAOf(crtCA), "*.corp.test.")
+	a.SHA256 = strings.Repeat("ab", 32)
+	b := crtIss(12, "Lab CA", crtCAAOf(crtCA), "*.corp.test.")
+	found := CertificateFindings(f, crtCerts(true, a, b))
+	want := "*.corp.test.\n" +
+		"certificate 12 - 2026-11-16T12:34:22Z Lab CA\n" +
+		"certificate 7 " + a.SHA256 + " 2026-11-16T12:34:22Z Lab CA two"
+	if len(found) != 1 || found[0].Value != want {
+		t.Errorf("findings %s, want certname with the Value %q", crtShow(found), want)
+	}
 }

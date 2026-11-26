@@ -82,6 +82,48 @@ func TestParseMinimalAndFields(t *testing.T) {
 	}
 }
 
+// The hash of the whole certificate only names it in messages: it is kept in
+// lower case when it has the form of a SHA-256, and any other form, or none,
+// leaves it empty and never makes the page malformed.
+func TestParseCertSHA256(t *testing.T) {
+	const hash = "4973b48cf244e4981d43ff0485c347d50a22f0b827f9d0c96f9233a9e7646bf5"
+	for _, c := range []struct{ raw, want string }{
+		{`"` + hash + `"`, hash},
+		{`"` + strings.ToUpper(hash) + `"`, hash},
+		{"-", ""},
+		{`null`, ""},
+		{`""`, ""},
+		{`"x"`, ""},
+		{`"` + hash[:62] + `"`, ""},
+		{`"` + hash + `00"`, ""},
+		{`"` + hash[:63] + `g"`, ""},
+		{`5`, ""},
+		{`["` + hash + `"]`, ""},
+		{`{"a":1}`, ""},
+	} {
+		over := map[string]string{}
+		if c.raw != "-" {
+			over["cert_sha256"] = c.raw
+		}
+		if got := crtOne(t, over); got.SHA256 != c.want || got.TBS != crtTBS {
+			t.Errorf("cert_sha256 %s: SHA256 %q, TBS %q; want %q and the TBS", c.raw, got.SHA256, got.TBS, c.want)
+		}
+	}
+
+	// The recorded answer of the real source holds the field.
+	body, err := os.ReadFile("testdata/example-com.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := certlog.Parse(body)
+	if err != nil || len(page) == 0 {
+		t.Fatalf("the recorded answer: %d issuances, %v", len(page), err)
+	}
+	if page[0].SHA256 != hash {
+		t.Errorf("the first issuance of the recorded answer has SHA256 %q, want %q", page[0].SHA256, hash)
+	}
+}
+
 func TestParseTopLevel(t *testing.T) {
 	const want = "want a JSON array of at most 1000 issuances"
 	for _, body := range []string{`{}`, `{"a":1}`, `"x"`, `5`, `null`, `true`} {

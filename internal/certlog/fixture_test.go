@@ -80,8 +80,10 @@ func TestRecordedCertificatesFixture(t *testing.T) {
 				t.Errorf("%v: Seen %q holds an answer %+v, want only Received = the start of the run", w.rule, s.Text, s.Answer)
 			}
 		}
+		// Value holds the texts, then a line for each certificate behind them.
+		names, certs, _ := strings.Cut(g.Value, "\ncertificate ")
 		if g.Rule != w.rule || g.Severity != w.severity || g.Expected != w.expected || !slices.Equal(texts, w.seen) ||
-			g.Value != strings.Join(w.seen, "\n") || g.Check.String() != "certificates example.com." || g.Check.Kind != obs.KindCertificates {
+			names != strings.Join(w.seen, "\n") || certs == "" || g.Check.String() != "certificates example.com." || g.Check.Kind != obs.KindCertificates {
 			t.Errorf("finding %d: rule %v, severity %v, check %v, expected %q, seen %q, value %q\nwant rule %v, severity %v, expected %q, seen %q",
 				i, g.Rule, g.Severity, g.Check, g.Expected, texts, g.Value, w.rule, w.severity, w.expected, w.seen)
 		}

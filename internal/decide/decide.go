@@ -181,7 +181,7 @@ type Finding struct {
 	Check    obs.Key // the check that shows it; RuleInvalidFile, RuleZoneChanged: Kind 0, Domain = Name = the domain, Type 0
 	Expected string  // FormText of the expectation; "" when there is none
 	Seen     []Seen
-	Value    string // the Seen lines "<addr> <host> <Text>" joined by "\n"; RuleInvalidFile: the error text; RuleCheckFailing: the limit; RuleZoneChanged: a line for each move
+	Value    string // the Seen lines "<addr> <host> <Text>" joined by "\n"; RuleInvalidFile: the error text; RuleCheckFailing: the limit; RuleZoneChanged: a line for each move; the certificate rules: the Seen texts, then a line for each certificate
 }
 
 type Change struct {
@@ -576,7 +576,8 @@ func openOrUpdate(found, open []Finding, now time.Time) []Change {
 // that server must hold the alert open, and a later message lists it. The
 // servers of a disagree alert rotate by design, and a policy host answers
 // from another address at almost every fetch, so their alerts keep the
-// servers that they were told with.
+// servers that they were told with. A certificate alert keeps a certificate
+// line that is no news the same way, so that its view names the newest.
 func moreServers(was, f Finding) bool {
 	if f.Rule == RuleDisagree || f.Check.Kind == obs.KindPolicy {
 		return false
@@ -615,6 +616,10 @@ func changed(was, f Finding) bool {
 		// almost every fetch, and the same policy from another address is no
 		// news. Value keeps the address for the view.
 		old, now = withoutFirstField(old), withoutFirstField(now)
+	} else if f.Check.Kind == obs.KindCertificates {
+		// A certificate line that changed in another way than its id comes
+		// back as a refresh.
+		old, now = certIDs(old, f.Rule), certIDs(now, f.Rule)
 	} else {
 		old, now = withoutServers(old, was.Seen), withoutServers(now, f.Seen)
 	}

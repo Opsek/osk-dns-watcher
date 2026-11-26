@@ -76,6 +76,17 @@ func crtLabMake(id string, names []string, issuer crtLabIssuer, notAfter time.Ti
 	}
 }
 
+// crtLabCertLine is the view line that names i. The issuances of the lab
+// give no hash of the whole certificate, so the action has no link.
+func crtLabCertLine(t *testing.T, i crtLabIssuance) string {
+	t.Helper()
+	start, err := time.Parse(time.RFC3339, i.NotBefore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "cert       " + i.Issuer.FriendlyName + ", not before " + start.UTC().Format("2 Jan 2006 15:04:05") + " UTC"
+}
+
 // crtLabSet replaces the set of the source in the lab. The source serves only
 // ids above the last one that the tool has read, so the ids of the sets of
 // one test only ever grow.
@@ -184,8 +195,9 @@ func crtLabText(t *testing.T, w *cliLabWorld, head string) string {
 }
 
 // Three certificate rules against a source in the lab: an authority that the
-// file does not permit, a wildcard name and an unlisted host. A renewal sends
-// nothing, a restart sends nothing twice, a file that lists the names and an
+// file does not permit, a wildcard name and an unlisted host. Each names its
+// certificate. A renewal sends one update that names it, a restart sends
+// nothing twice, a file that lists the names and an
 // expiry end the alerts, and a source that fails twice is no news.
 func TestCertificateAlerts(t *testing.T) {
 	const interval = 5 * time.Second
@@ -212,14 +224,16 @@ func TestCertificateAlerts(t *testing.T) {
 	crtLabSet(t, apex, wild)
 	svc.wait(t, "the certname alert", set.Add(window), regIs(crtLabOpenCertname))
 	crtLabAlerts(t, svc, crtLabOpenCertname)
-	regExpect(t, crtLabText(t, w, crtLabHeadCertname), crtLabHeadCertname, []string{"now        *.corp.test."}, regOpenTimes, crtLabActionCertname)
+	regExpect(t, crtLabText(t, w, crtLabHeadCertname), crtLabHeadCertname,
+		[]string{crtLabCertLine(t, wild), "now        *.corp.test."}, regOpenTimes, crtLabActionCertname)
 
 	// A host that the file does not list.
 	set = time.Now()
 	crtLabSet(t, apex, wild, dev)
 	svc.wait(t, "the hostnames alert", set.Add(window), regIs(crtLabOpenHostnames))
 	crtLabAlerts(t, svc, crtLabOpenCertname, crtLabOpenHostnames)
-	regExpect(t, crtLabText(t, w, crtLabHeadHostnames), crtLabHeadHostnames, []string{"now        dev.corp.test."}, regOpenTimes, crtLabActionHostnames)
+	regExpect(t, crtLabText(t, w, crtLabHeadHostnames), crtLabHeadHostnames,
+		[]string{crtLabCertLine(t, dev), "now        dev.corp.test."}, regOpenTimes, crtLabActionHostnames)
 
 	// A certificate from an authority that no line of the file permits. Both
 	// issuances of it expire at one moment that is measured from here, so that
@@ -230,21 +244,24 @@ func TestCertificateAlerts(t *testing.T) {
 	crtLabSet(t, apex, wild, dev, other)
 	svc.wait(t, "the issuer alert", added.Add(window), regIs(crtLabOpenIssuer))
 	crtLabAlerts(t, svc, crtLabOpenCertname, crtLabOpenHostnames, crtLabOpenIssuer)
-	regExpect(t, crtLabText(t, w, crtLabHeadIssuer), crtLabHeadIssuer, []string{
-		`expected   corp.test. CAA 0 issue "ca.test"`,
-		"",
-		"now        www.corp.test. from evil.test",
-	}, regOpenTimes, crtLabActionIssuer)
+	issuerView := func(certLine string) []string {
+		return []string{certLine, `expected   corp.test. CAA 0 issue "ca.test"`, "", "now        www.corp.test. from evil.test"}
+	}
+	regExpect(t, crtLabText(t, w, crtLabHeadIssuer), crtLabHeadIssuer, issuerView(crtLabCertLine(t, other)), regOpenTimes, crtLabActionIssuer)
 
 	// A renewal: the same name and authority under a new id, a new hash and
-	// the same dates. It is no news.
+	// the same dates. It is one more certificate from that authority, told
+	// once by an update that names it.
 	set = time.Now()
 	renewal := crtLabMake("5", []string{"www.corp.test"}, crtLabOtherCA, expiry)
 	crtLabSet(t, apex, wild, dev, other, renewal)
 	svc.wait(t, "a run that reads the renewal", set.Add(window), crtLabRan(`ok 5 valid`))
 	crtLabMoreRuns(t, svc, 2)
-	crtLabAlerts(t, svc, crtLabOpenCertname, crtLabOpenHostnames, crtLabOpenIssuer)
-	crtLabSlack(t, w, 3)
+	const updateIssuer = "alert update high issuer certificates corp.test."
+	crtLabAlerts(t, svc, crtLabOpenCertname, crtLabOpenHostnames, crtLabOpenIssuer, updateIssuer)
+	changedHead := strings.Replace(crtLabHeadIssuer, "*HIGH*", "*HIGH*, changed again", 1)
+	regExpect(t, crtLabText(t, w, changedHead), changedHead, issuerView(crtLabCertLine(t, renewal)+", and 1 more"), regOpenTimes, crtLabActionIssuer)
+	crtLabSlack(t, w, 4)
 
 	// A restart with three alerts open: the new service reads the whole list
 	// again and sends nothing.
@@ -262,7 +279,7 @@ func TestCertificateAlerts(t *testing.T) {
 		t.Fatal("the issuances expired during the restart: this machine is too slow for the test to go on")
 	}
 	crtLabAlerts(t, svc)
-	crtLabSlack(t, w, 3)
+	crtLabSlack(t, w, 4)
 
 	// The file lists the names: two alerts end. The service takes a changed
 	// file after two reads, 10 s apart.
@@ -307,5 +324,5 @@ func TestCertificateAlerts(t *testing.T) {
 	}
 
 	svc.stop(t)
-	crtLabSlack(t, w, 6)
+	crtLabSlack(t, w, 7)
 }

@@ -431,7 +431,8 @@ func crtOpenAlerts(t *testing.T, state string) []alert.Alert {
 }
 
 // crtIssuerAlert checks the alert that crtEvil makes, as read back from the
-// store: its line has no server, no address and no TTL.
+// store: its line has no server, no address and no TTL, and its value names
+// the one certificate after the text.
 func crtIssuerAlert(t *testing.T, alerts []alert.Alert) {
 	t.Helper()
 	if len(alerts) != 1 {
@@ -439,9 +440,10 @@ func crtIssuerAlert(t *testing.T, alerts []alert.Alert) {
 	}
 	a := alerts[0]
 	const seen = "corp.test. from evil.test"
-	if a.Rule != decide.RuleIssuer || a.Severity != decide.SeverityHigh || a.Expected != "issuer ca.test" || a.Value != seen {
-		t.Errorf("the open alert is %s %s expected %q value %q; want issuer high, %q and %q",
-			a.Rule, a.Severity, a.Expected, a.Value, "issuer ca.test", seen)
+	value := regexp.MustCompile(`^` + regexp.QuoteMeta(seen) + `\ncertificate [1-9][0-9]* - \S+ Lab CA$`)
+	if a.Rule != decide.RuleIssuer || a.Severity != decide.SeverityHigh || a.Expected != "issuer ca.test" || !value.MatchString(a.Value) {
+		t.Errorf("the open alert is %s %s expected %q value %q; want issuer high, %q and a value that matches %s",
+			a.Rule, a.Severity, a.Expected, a.Value, "issuer ca.test", value)
 	}
 	if len(a.Lines) != 1 || a.Lines[0].Text != seen || a.Lines[0].Server.Name.LabelCount() != 0 ||
 		a.Lines[0].Server.Addr.IsValid() || a.Lines[0].TTL != 0 || a.Lines[0].Received.IsZero() {
@@ -557,18 +559,19 @@ func TestCrtIssuerFromAnUnpermittedAuthorityOpensOnce(t *testing.T) {
 	_, k := crtWaitLine(t, svc, j+1, crtIssuerOpen)
 	crtWaitSlack(t, crtOpenWords, 1)
 
-	// A renewal has a new id and the same names and authority: no news.
+	// A renewal has a new id and the same names and authority: it is one
+	// more certificate from that authority, told once by an update.
 	c.src.set(crtClean(1), crtEvil(2), crtEvil(3))
 	_, m := crtWaitRun(t, svc, k+1, "ok 3 valid")
 	crtWaitRun(t, svc, m+1, "ok 3 valid")
 	lines := svc.stop(t)
 
-	if got := crtAlerts(lines); len(got) != 1 || got[0] != crtIssuerOpen {
-		t.Errorf("the alerts were %q, want %q once", got, crtIssuerOpen)
+	if got, want := crtAlerts(lines), []string{crtIssuerOpen, "alert update high issuer certificates corp.test."}; !slices.Equal(got, want) {
+		t.Errorf("the alerts were %q, want %q", got, want)
 	}
 	crtNoAlert(t, "before the unpermitted issuance", lines, i)
-	if n := crtSlackCount(crtOpenWords); n != 1 {
-		t.Errorf("Slack got %d messages for the alert, want 1", n)
+	if n := crtSlackCount(crtOpenWords); n != 2 {
+		t.Errorf("Slack got %d messages for the alert, want the open and the update", n)
 	}
 	crtRequests(t, c.src, "")
 }

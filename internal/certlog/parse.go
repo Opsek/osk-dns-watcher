@@ -37,6 +37,9 @@ type issuance struct {
 		FriendlyName *string   `json:"friendly_name"`
 		CAADomains   *[]string `json:"caa_domains"`
 	} `json:"issuer"`
+	// Any form is taken: the hash only names the certificate in messages, so
+	// a fault of it must not cost the run.
+	CertSHA256 json.RawMessage `json:"cert_sha256"`
 }
 
 // Parse reads one page of the source: the issuances in page order and, in
@@ -88,12 +91,27 @@ func parseIssuance(raw json.RawMessage) (obs.Issuance, error) {
 	return obs.Issuance{
 		ID:        *in.ID,
 		TBS:       hex.EncodeToString(tbs),
+		SHA256:    certHash(in.CertSHA256),
 		Names:     names,
 		Unread:    unread,
 		Issuer:    obs.Issuer{Name: shortName(in.Issuer.FriendlyName), CAA: caaNames(*in.Issuer.CAADomains)},
 		NotBefore: *in.NotBefore,
 		NotAfter:  *in.NotAfter,
 	}, nil
+}
+
+// certHash gives the hash in lower case when raw is a string of 64 hex
+// digits, else "".
+func certHash(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != sha256.Size {
+		return ""
+	}
+	return hex.EncodeToString(b)
 }
 
 // absent gives the first required key that is absent or null, or "".

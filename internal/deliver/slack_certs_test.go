@@ -241,6 +241,56 @@ func TestSlackTextOfTheCertificateAlerts(t *testing.T) {
 	}
 }
 
+// The view of a certificate alert names first the certificate of its Value
+// that the logs showed last, and counts the others; its action ends with a
+// link when the source gave the hash, as Slack makes no link inside code. A
+// resolve names none. Of two ids the longer is the higher.
+func TestSlackTextOfTheCertificateAlertsNamesTheCertificate(t *testing.T) {
+	const (
+		hash  = "4973b48cf244e4981d43ff0485c347d50a22f0b827f9d0c96f9233a9e7646bf5"
+		other = "04d54ae0d1b89c0477a054e9bf5823ec3fc4876884edd1700137bcc4b0d9da2a"
+		link  = " The certificate: https://crt.sh/?sha256=" + hash
+	)
+	for _, row := range []struct {
+		name       string
+		certs      []string
+		line, link string
+	}{
+		{"a hash", []string{"certificate 12 " + hash + " 2026-11-19T00:00:00Z Lab CA"},
+			"cert       Lab CA, not before 19 Nov 2026 00:00:00 UTC", link},
+		{"no hash", []string{"certificate 12 - 2026-11-19T00:00:00Z Lab CA"},
+			"cert       Lab CA, not before 19 Nov 2026 00:00:00 UTC", ""},
+		{"the last find of three", []string{
+			"certificate 1000 " + hash + " 2026-11-01T00:00:00Z New CA",
+			"certificate 100 " + other + " 2026-11-20T00:00:00Z Old CA",
+			"certificate 99 - 2026-11-21T00:00:00Z Older CA"},
+			"cert       New CA, not before 1 Nov 2026 00:00:00 UTC, and 2 more", link},
+		{"an authority name with code, a mention and a link", []string{"certificate 12 - 2026-11-19T00:00:00Z E`vil <@U1> &x"},
+			"cert       E\\096vil &lt;@U1&gt; &amp;x, not before 19 Nov 2026 00:00:00 UTC", ""},
+		{"a hash of another form", []string{"certificate 12 " + strings.ToUpper(hash) + " 2026-11-19T00:00:00Z Lab CA"},
+			"cert       Lab CA, not before 19 Nov 2026 00:00:00 UTC", ""},
+		{"lines that name no certificate", []string{"certificate 12 - yesterday Lab CA", "certificate 12 -", "certificates 12 - 2026-11-19T00:00:00Z Lab CA"}, "", ""},
+	} {
+		for _, c := range crtCases() {
+			t.Run(row.name+", "+c.name, func(t *testing.T) {
+				head := dlvEmoji[c.sev] + " *" + dlvWord[c.sev] + "*"
+				view := c.view
+				if row.line != "" {
+					view = append([]string{row.line}, c.view...)
+				}
+				for kind, suffix := range map[alert.EventKind]string{alert.EventOpen: "", alert.EventUpdate: ", changed again", alert.EventReminder: ", still open"} {
+					e := crtEvent(t, kind, c)
+					e.Alert.Value += "\n" + strings.Join(row.certs, "\n")
+					dngCheck(t, e, dlvFull(head+suffix+dlvDot+c.headline, view, dngOpenClock, ":point_right: "+c.action+row.link), 1)
+				}
+				resolve := crtEvent(t, alert.EventResolve, c)
+				resolve.Alert.Value += "\n" + strings.Join(row.certs, "\n")
+				dngCheck(t, resolve, dlvFull(":white_check_mark: *RESOLVED*"+dlvDot+c.resolveHead, []string{"now        " + c.resolveNow}, dngResolveClock, dngResolved), 1)
+			})
+		}
+	}
+}
+
 // The whole text of an open issuer alert, written out octet for octet.
 func TestSlackTextOfAnOpenIssuerAlertWhole(t *testing.T) {
 	c := crtCases()[0]
@@ -487,9 +537,9 @@ func crtFault(e alert.Event, finding decide.Finding) string {
 }
 
 // crtViewFault checks the number of lines of the view of an open or changed
-// alert: the expected rows of an issuer alert (cut at "; " outside quotes,
-// at most six and a count), one empty line, then at most six names and a
-// count. A resolve has the one line of now.
+// alert: the line of the certificate, the expected rows of an issuer alert
+// (cut at "; " outside quotes, at most six and a count), one empty line,
+// then at most six names and a count. A resolve has the one line of now.
 func crtViewFault(text string, e alert.Event, finding decide.Finding) string {
 	lines := strings.Split(text, "\n")
 	view := lines[3 : len(lines)-5]
@@ -507,6 +557,10 @@ func crtViewFault(text string, e alert.Event, finding decide.Finding) string {
 		want = rows(len(finding.Seen))
 		if finding.Rule == decide.RuleIssuer {
 			want += rows(len(dlvSplit(finding.Expected, "; "))) + 1
+		}
+		// The line of the certificate.
+		if strings.Contains(finding.Value, "\ncertificate ") {
+			want++
 		}
 	}
 	if len(view) != want {

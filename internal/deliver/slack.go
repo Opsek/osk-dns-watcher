@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"regexp"
@@ -292,6 +293,7 @@ const (
 	labelSeenAt   = "seen at"
 	labelProblem  = "problem"
 	labelWeaker   = "weaker"
+	labelCert     = "cert"
 
 	// labelWidth makes the values of the code block stand under each other.
 	labelWidth = 11
@@ -354,8 +356,13 @@ func SlackText(e alert.Event) string {
 	} else if w.more != "" && len(weakerWords(e.Alert.Value)) > 0 {
 		phrase = w.more
 	}
+	// Slack makes no link inside code, so the link stands in the action.
+	link := ""
+	if c, _, ok := newestCert(e.Alert); ok && c.sha256 != "" && e.Kind != alert.EventResolve {
+		link = " The certificate: https://crt.sh/?sha256=" + c.sha256
+	}
 	fill := fields(k, domains)
-	return compose(headline(e)+dot+fill.Replace(phrase), view(e, w.now), times(e), fill.Replace(action)+pointing)
+	return compose(headline(e)+dot+fill.Replace(phrase), view(e, w.now), times(e), fill.Replace(action)+pointing+link)
 }
 
 // compose joins the four parts, each set apart by one empty line. When the
@@ -534,6 +541,68 @@ func nameLines(lines []alert.Line) []string {
 	return out
 }
 
+// cert is a certificate behind a certificate alert, as a line of its Value
+// names it.
+type cert struct {
+	id, sha256, issuer string // sha256 is "" when it is not 64 lower-case hex digits
+	notBefore          time.Time
+}
+
+// certOf reads a line "certificate <id> <sha256 or -> <start> <authority>"
+// of the Value of a certificate alert; ok is false for any other line.
+func certOf(line string) (cert, bool) {
+	rest, ok := strings.CutPrefix(line, "certificate ")
+	fields := strings.SplitN(rest, " ", 4)
+	if !ok || len(fields) != 4 {
+		return cert{}, false
+	}
+	at, err := time.Parse(time.RFC3339, fields[2])
+	if err != nil {
+		return cert{}, false
+	}
+	c := cert{id: fields[0], issuer: fields[3], notBefore: at}
+	if len(fields[1]) == 64 && strings.Trim(fields[1], "0123456789abcdef") == "" {
+		c.sha256 = fields[1]
+	}
+	return c, true
+}
+
+// newestCert gives the certificate of a certificate alert that the source
+// found last, and how many others the alert holds. Of two ids, the longer
+// is the higher.
+func newestCert(a alert.Alert) (cert, int, bool) {
+	if a.Rule != decide.RuleIssuer && a.Rule != decide.RuleCertName && a.Rule != decide.RuleHostnames {
+		return cert{}, 0, false
+	}
+	var newest cert
+	n := 0
+	for _, line := range strings.Split(a.Value, "\n") {
+		c, ok := certOf(line)
+		if !ok {
+			continue
+		}
+		if n == 0 || cmp.Or(cmp.Compare(len(c.id), len(newest.id)), strings.Compare(c.id, newest.id)) > 0 {
+			newest = c
+		}
+		n++
+	}
+	return newest, n - 1, n > 0
+}
+
+// certLines is the view line of the newest certificate of a certificate
+// alert. It stands first, so that a cut never takes it.
+func certLines(a alert.Alert) []string {
+	c, others, ok := newestCert(a)
+	if !ok {
+		return nil
+	}
+	text := Clean(c.issuer, 64) + ", not before " + c.notBefore.UTC().Format(dateLayout+" "+timeOfDay) + " UTC"
+	if others > 0 {
+		text += ", and " + strconv.Itoa(others) + " more"
+	}
+	return []string{pad(labelCert) + text}
+}
+
 // view gives the lines of the code block. resolvedNow is the now line of a
 // resolve.
 func view(e alert.Event, resolvedNow string) []string {
@@ -560,9 +629,9 @@ func view(e alert.Event, resolvedNow string) []string {
 	case decide.RuleIssuer:
 		// A part is a CAA line, which may hold "; " inside a quoted value.
 		parts := partLines(labelExpected, splitOutsideQuotes(a.Expected, "; "))
-		return append(append(parts, ""), nameLines(a.Lines)...)
+		return slices.Concat(certLines(a), parts, []string{""}, nameLines(a.Lines))
 	case decide.RuleCertName, decide.RuleHostnames:
-		return nameLines(a.Lines)
+		return append(certLines(a), nameLines(a.Lines)...)
 	case decide.RuleSPF, decide.RuleDMARC, decide.RuleDKIM, decide.RuleMTASTS:
 		// The words come first: compose cuts from the end of the view.
 		return append(weakerLines(a.Value), setView(a)...)

@@ -55,7 +55,7 @@ jobs:
           fi
           echo "VERSION=$version" >>"$GITHUB_ENV"
 
-      # make build loads images of two platforms, which only the containerd
+      # make container loads images of two platforms, which only the containerd
       # image store holds; Docker 28 of this runner uses the classic store.
       # The arm64 half of each build runs under QEMU. The docker driver of
       # Docker 28 cannot build the release image (see release/image.sh), so
@@ -75,10 +75,13 @@ jobs:
             --driver-opt image=moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe \
             --bootstrap
 
-      - name: Build
-        run: |
-          make build
-          make release VERSION="$VERSION"
+      # make container compiles no binary: make release builds each one once,
+      # from the files of the commit, with an empty build cache.
+      - name: Build the build container
+        run: make container
+
+      - name: Build the release files
+        run: make release VERSION="$VERSION"
 
       - name: Push the image
         env:

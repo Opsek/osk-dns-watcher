@@ -63,6 +63,7 @@ mkdir "$src/tree/out" || exit 2
 tree=$repo/$src/tree
 
 for arch in amd64 arm64; do
+	echo "release: building osk-dns-watcher-linux-$arch"
 	$DOCKER run --rm --network none --platform "linux/$arch" -e GOCACHE=/tmp/gocache \
 		-v "$tree":/src:ro -v "$repo/$out":/src/out -w /src "$image" build/static.sh "$arch" "$version" ||
 		stop "build/static.sh $arch failed"

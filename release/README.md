@@ -58,9 +58,10 @@ The steps are these:
    - The job runs only for a pushed tag `v<major>.<minor>.<patch>`. A
      version with a label, such as `0.1.0-rc.1`, starts no job.
    - The job stops unless `release/verify-tag.sh` accepts the tag and the
-     tag is on the commit of the run. Then it runs `make build` and
-     `make release`, then `make image-push` with the job's own token. The
-     job pushes nothing else and makes no release.
+     tag is on the commit of the run. Then it runs `make container`, which
+     makes only the build container, and `make release`, then
+     `make image-push` with the job's own token. The job pushes nothing else
+     and makes no release.
    - `make image-push` runs `release/image.sh <version> push`. It builds the
      image as `make image` does, and pushes it. It refuses when the registry
      holds that tag already, or when it cannot tell whether the registry

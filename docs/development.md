@@ -105,6 +105,7 @@ These settings come from the environment.
 |---|---|
 | `make check` | Runs the [checks](#checks). |
 | `make build` | Builds [both binaries](#build). |
+| `make container` | Builds only the build container. The release job runs it. |
 | `make vulncheck` | Runs the vulnerability scan alone. |
 | `make release VERSION=<version>` | Builds the files of a release in `out/release/<version>/`. |
 | `make image VERSION=<version>` | Builds the release image from those files. |

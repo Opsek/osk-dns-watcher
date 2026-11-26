@@ -10,6 +10,8 @@
 # OSK_IMAGE is the name of that image. See release/README.md.
 # make vulncheck scans for known vulnerabilities, with the network; so does
 # every release run.
+# make container makes only the build container, which the release commands
+# need, and compiles nothing else.
 
 OSK_IMAGE ?= ghcr.io/opsek/osk-dns-watcher
 
@@ -20,7 +22,7 @@ override OSK_RELEASE := $(value OSK_RELEASE)
 override OSK_IMAGE := $(value OSK_IMAGE)
 export VERSION OSK_RELEASE OSK_IMAGE
 
-.PHONY: check build vulncheck release image image-push image-digests verify-release lab-up lab-down
+.PHONY: check build container vulncheck release image image-push image-digests verify-release lab-up lab-down
 
 check:
 	dev/gate/bin/gate
@@ -30,6 +32,9 @@ vulncheck:
 
 build:
 	dev/gate/bin/gate build
+
+container:
+	dev/gate/bin/gate container
 
 release:
 	release/build.sh "$$VERSION"

@@ -488,6 +488,14 @@ func TestZoneInventedCutWhoseAnswersMatch(t *testing.T) {
 		decCheck(t, Findings(f, o), key, decWant{RuleZone, SeverityHigh, "corp.test.",
 			[]Seen{{cut, decCutLine}, {cut2, decCutLine}}})
 	})
+	// A signed referral carries the DS set of the cut beside its NS set. The
+	// line that accept can add must still be the NS line alone.
+	t.Run("the line of the cut holds only its NS records", func(t *testing.T) {
+		signed := decAnswer(t, "ns1.corp.test.", decNS1, obs.RecordsResult(obs.Records{Set: []dnswire.Record{
+			decRR(t, "www.corp.test.", dnswire.TypeDS, decDS), decRR(t, "www.corp.test.", dnswire.TypeNS, "ns.evil.test.")}}))
+		o := decObservation(key, decName(t, "www.corp.test."), append(slices.Clone(walk[:2]), signed), evil)
+		decCheck(t, Findings(f, o), key, decWant{RuleZone, SeverityHigh, "corp.test.", []Seen{{signed, decCutLine}}})
+	})
 	t.Run("with no referral into the zone the answers are seen", func(t *testing.T) {
 		failed := decAnswer(t, "ns.evil.test.", "10.53.0.67:53", decFailure(obs.ReasonNetwork))
 		evil2 := decAnswer(t, "ns.evil.test.", "10.53.0.68:53", decSet(t, "www.corp.test.", dnswire.TypeA, "10.53.0.81"))

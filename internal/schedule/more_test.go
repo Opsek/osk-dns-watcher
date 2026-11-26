@@ -63,8 +63,11 @@ func TestFlushOfNothingKeepsTheNextReportDue(t *testing.T) {
 	}
 }
 
-// Flush gives the moves that are held back and forgets them.
-func TestFlushGivesTheHeldMovesOnce(t *testing.T) {
+// schHeldMoves gives a schedule that holds the moves of both servers from
+// serial 2 to 3: their round ended at T0+307s, within one other-interval of
+// the report at T0+10s. It returns the start of the runs of that round.
+func schHeldMoves(t testing.TB) (*Schedule, time.Time) {
+	t.Helper()
 	zone := schZoneKeys(t)
 	s := schMoved(t)
 	for _, k := range zone {
@@ -82,11 +85,42 @@ func TestFlushGivesTheHeldMovesOnce(t *testing.T) {
 			t.Fatalf("a round that ends within one other-interval of the last report gave %v %q; want it held", ok, schMoveTexts(moves))
 		}
 	}
-	moves := s.Flush(moveAt)
+	return s, moveAt
+}
+
+// Flush gives the moves that are held back and forgets them.
+func TestFlushGivesTheHeldMovesOnce(t *testing.T) {
+	s, heldAt := schHeldMoves(t)
+	moves := s.Flush(heldAt)
 	if len(moves) != 2 || moves[0].To != 3 || moves[1].To != 3 {
 		t.Errorf("Flush gave %q; want both held moves to serial 3", schMoveTexts(moves))
 	}
-	if again := s.Flush(moveAt); len(again) != 0 {
+	if again := s.Flush(heldAt); len(again) != 0 {
 		t.Errorf("a second Flush gave %q; want none", schMoveTexts(again))
 	}
+}
+
+// A round that a notice explains has nothing to tell, also when it ends after
+// the report of held moves is due again: those moves are told by the next
+// quiet serial run, never beside the notice.
+func TestExplainedRoundLeavesTheHeldMovesToTheNextQuietSerialRun(t *testing.T) {
+	zone := schZoneKeys(t)
+	s, heldAt := schHeldMoves(t)
+	moveAt := heldAt.Add(schIv.Serial)
+	schStart(t, s, moveAt, schSerialKey(t))
+	r, moves, ok := schEnd(t, s, schSerialObs(t, moveAt, 4, 4), moveAt)
+	if len(r.Moves) != 2 {
+		t.Fatalf("serial 3 to 4 at both servers gave the moves %q", schMoveTexts(r.Moves))
+	}
+	schWantJudged(t, "the serial run that moved to 4", moves, ok, false, nil)
+	schStart(t, s, moveAt, zone...)
+	rndNotice(t, s, zone[0], moveAt, moveAt.Add(time.Second), rndOwn(zone[0]))
+	for _, k := range zone[1:] {
+		_, moves, ok := schEnd(t, s, schUsable(t, k, moveAt), moveAt.Add(time.Second))
+		schWantJudged(t, "the explained round, "+k.String(), moves, ok, false, nil)
+	}
+	quietAt := moveAt.Add(schIv.Serial)
+	schStart(t, s, quietAt, schSerialKey(t))
+	_, moves, ok = schEnd(t, s, schSerialObs(t, quietAt, 4, 4), quietAt.Add(time.Second))
+	schWantJudged(t, "the quiet serial run", moves, ok, true, rndBoth(schSec(295), 2, heldAt, 3))
 }

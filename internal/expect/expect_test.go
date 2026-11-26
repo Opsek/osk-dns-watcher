@@ -683,6 +683,44 @@ func TestFileZone(t *testing.T) {
 	}
 }
 
+// A cut that the walk to a name passed is undeclared only when it lies under
+// the domain, holds the name and is no zone of the file. The root and the
+// parent of the domain are on every walk, and a cut beside the name is not
+// on its path.
+func TestFileUndeclared(t *testing.T) {
+	f := expParse(t, "domain Corp.Test.\n"+
+		"corp.test. NS ns1.corp.test. | ns2.corp.test.\n"+
+		"a.corp.test. NS ns.a.corp.test.\n"+
+		"n.corp.test. NS none\n"+
+		"x.shop.test. NS ns.x.shop.test.\n")
+	for _, c := range []struct {
+		name, cut string
+		want      bool
+	}{
+		{"www.b.corp.test.", "b.corp.test.", true},
+		{"b.corp.test.", "b.corp.test.", true},
+		{"WWW.B.Corp.Test.", "b.CORP.test.", true},
+		{"www.x.a.corp.test.", "x.a.corp.test.", true},
+		// An NS line with none declares no zone.
+		{"www.n.corp.test.", "n.corp.test.", true},
+		{"www.corp.test.", "corp.test.", false},
+		{"www.a.corp.test.", "a.corp.test.", false},
+		{"WWW.A.corp.test.", "A.Corp.Test.", false},
+		{"www.corp.test.", ".", false},
+		{"www.corp.test.", "test.", false},
+		// The NS line of x.shop.test. lies outside the domain, as both cuts do.
+		{"www.x.shop.test.", "x.shop.test.", false},
+		{"www.y.shop.test.", "y.shop.test.", false},
+		{"www.corp.test.", "b.corp.test.", false},
+		{"www.a.corp.test.", "b.corp.test.", false},
+		{"corp.test.", "b.corp.test.", false},
+	} {
+		if got := f.Undeclared(expName(t, c.name), expName(t, c.cut)); got != c.want {
+			t.Errorf("Undeclared(%s, %s) = %v; want %v", c.name, c.cut, got, c.want)
+		}
+	}
+}
+
 func TestFormTextAndString(t *testing.T) {
 	for _, c := range []struct {
 		line     string

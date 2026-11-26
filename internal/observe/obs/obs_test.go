@@ -390,6 +390,25 @@ func TestAnswerCarriesProof(t *testing.T) {
 	}
 }
 
+// A configured root server has no known name, and a host may have no address
+// found: each part that is not known prints as "-", never as the root ".".
+func TestServerText(t *testing.T) {
+	for _, c := range []struct {
+		server obs.Server
+		want   string
+	}{
+		{obs.Server{Name: dataName(t, "NS1.Corp.Test."), Addr: netip.MustParseAddrPort("192.0.2.11:53")}, "192.0.2.11:53 ns1.corp.test."},
+		{obs.Server{Name: dataName(t, "ns.test."), Addr: netip.MustParseAddrPort("[2001:db8::1]:53")}, "[2001:db8::1]:53 ns.test."},
+		{obs.Server{Addr: netip.MustParseAddrPort("198.41.0.4:53")}, "198.41.0.4:53 -"},
+		{obs.Server{Name: dataName(t, "ns.evil.test.")}, "- ns.evil.test."},
+		{obs.Server{}, "- -"},
+	} {
+		if got := obs.ServerText(c.server); got != c.want {
+			t.Errorf("ServerText(%v %v) = %q; want %q", c.server.Addr, c.server.Name, got, c.want)
+		}
+	}
+}
+
 // 26 octets of base32 hold 128 random bits, so a server cannot guess the label
 // and answer it differently.
 func TestWildcardLabel(t *testing.T) {

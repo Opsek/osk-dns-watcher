@@ -715,15 +715,17 @@ func TestSnapshotWritesTheCNAMELineOfADelegatedChallengeName(t *testing.T) {
 // A cut that hands the challenge to another zone does not change with each
 // request either: its NS line declares it. The challenge names in that zone
 // get no line, at the cut or under it, because the zone gets a new token for
-// each certificate; a name of another zone keeps its line.
+// each certificate; a name there that is no challenge name, and a name of
+// another zone, keep their lines.
 func TestSnapshotWritesOnlyTheNSLineOfADelegatedChallengeName(t *testing.T) {
 	cut, under, www := "_acme-challenge.corp.test.", "_acme-challenge.x._acme-challenge.corp.test.", "_acme-challenge.www.corp.test."
+	plain := "x._acme-challenge.corp.test."
 	ns := expAnswer(t, "ns1.corp.test.", expNS1Addr, expRecords(t, dnswire.TypeNS, cut, "ns.acme.example."))
 	none := func(name, zone string) obs.Observation {
 		return expObs(t, expRecordsKey(t, name, dnswire.TypeTXT), zone, expAnswer(t, "ns.acme.example.", expNS1Addr, expNoData(t, zone)))
 	}
 	f, skips := expSnapshot(t, expObs(t, expRecordsKey(t, cut, dnswire.TypeNS), cut, ns),
-		none(cut, cut), none(under, cut), none(www, "corp.test."))
+		none(cut, cut), none(under, cut), none(plain, cut), none(www, "corp.test."))
 	why := ": lies in the zone " + cut + ", which gets a new challenge record for each certificate; its NS line watches who serves it"
 	if want := []string{cut + " TXT" + why, under + " TXT" + why}; !slices.Equal(skips, want) {
 		t.Errorf("skips %q; want %q", skips, want)
@@ -732,7 +734,8 @@ func TestSnapshotWritesOnlyTheNSLineOfADelegatedChallengeName(t *testing.T) {
 		name string
 		t    dnswire.Type
 		line bool
-	}{{cut, dnswire.TypeNS, true}, {cut, dnswire.TypeTXT, false}, {under, dnswire.TypeTXT, false}, {www, dnswire.TypeTXT, true}} {
+	}{{cut, dnswire.TypeNS, true}, {cut, dnswire.TypeTXT, false}, {under, dnswire.TypeTXT, false}, {plain, dnswire.TypeTXT, true},
+		{www, dnswire.TypeTXT, true}} {
 		if _, ok := f.Find(expName(t, c.name), c.t); ok != c.line {
 			t.Errorf("the file has a line for %s %v: %v, want %v\n%s", c.name, c.t, ok, c.line, f.String())
 		}

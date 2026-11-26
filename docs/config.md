@@ -198,7 +198,7 @@ A webhook gets a POST with `Content-Type: application/json` and a body with `"sc
 - `rule`: `nameservers`, `record-set`, `zone`, `not-covered`, `glue`, `ds`, `gone`, `invalid-file`, `check-failing`, `zone-changed`, `disagree`, `alias-target`, `nameserver-host`, `mail-target`, `challenge`, `wildcard`, `caa`, `issuer`, `certname`, `hostnames`, `spf`, `dmarc`, `dkim`, or `mta-sts`.
 - `check.kind` is `delegation`, `ds`, `records`, `serial`, `wildcard`, `certificates`, or `policy`. It is empty for an alert about the whole domain (`invalid-file`, `zone-changed`). A `wildcard` check asks for a random name directly under `check.name`, and its `rtype` is `A`. A `policy` check fetches the MTA-STS policy file from the host `check.name`, and its `rtype` is `TXT`. A `certificates` check has an empty `rtype`.
 - `seen` lists each server whose answer differs, at most 6. `more` counts the servers left out. A resolve has an empty `seen`.
-- `value` holds at most 6 server lines. For `issuer`, `certname`, and `hostnames`, it holds every line, up to 200. For `spf`, `dmarc`, and `dkim`, one line `weaker <word>` follows the server lines for each way in which the record permits more than the file. For `mta-sts`, one such line follows for each way in which the record protects less than the file. An example is `weaker p=none in place of p=reject`. A word is a fixed English phrase of at most 240 characters. It holds no text of the record beyond an address, a name, or a key. There are at most 12 words. When there are more, the twelfth is `weaker and <k> more`.
+- `value` holds at most 6 server lines. For `issuer`, `certname`, and `hostnames`, it holds every line, up to 200. These lines are the names, then one line `certificate <id> <sha256 or -> <not before> <authority>` for each certificate behind the alert. The time is in RFC 3339. For `spf`, `dmarc`, and `dkim`, one line `weaker <word>` follows the server lines for each way in which the record permits more than the file. For `mta-sts`, one such line follows for each way in which the record protects less than the file. An example is `weaker p=none in place of p=reject`. A word is a fixed English phrase of at most 240 characters. It holds no text of the record beyond an address, a name, or a key. There are at most 12 words. When there are more, the twelfth is `weaker and <k> more`.
 - Times are UTC. An empty string means none. `last_clean` is the time of the last check of the set that was OK. [How an alert looks](alerts.md#how-an-alert-looks) in alerts.md says when a check is OK.
 - `text` is the Slack text.
 
@@ -207,7 +207,7 @@ A notice has `schema`, `type`, `id`, `at`, `notice`, `domain`, `lines`, and `tex
 - `type` is `"notice"`.
 - `notice` is `test`, `down`, or `expectations`.
 - `domain` is empty when the notice is about no domain.
-- `lines` holds at most 200 lines.
+- `lines` holds at most 200 lines. For `down`, the two lines start with `last beat` and `back at`, each followed by a time such as `2026-11-15 14:00:00 UTC`.
 
 ### Signature
 

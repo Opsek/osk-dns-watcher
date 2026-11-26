@@ -12,7 +12,7 @@ osk-dns-watcher compares what the servers of your domains answer with your expec
 
 **An audit.** The service compares answers with your file. It does not judge whether the file is safe. It does not say that a domain lacks a registry lock, DNSSEC, a CAA record bound to your account, or a strict DMARC policy. Nor does it say that your SPF record has `+all` or that your MTA-STS mode is `testing`.
 
-**Zone transfers.** The service asks for the sets that your file lists. It does not copy the zone. A change that is made and undone between two checks can be missed. When the change moves the zone serial, a low alert says that the zone changed, but not which record. While an alert of a watched record of the zone is open, the low alert waits for the next check of that record. That can take one interval of the check. It does not come when the new serial equals one that was reported before, for example when a zone is restored with its old serial.
+**Zone transfers.** The service asks for the sets that your file lists. It does not copy the zone. A change that is made and undone between two checks can be missed. When the change moves the zone serial, a low alert says that the zone changed, but not which record. While a check of the zone has an open alert, or gave no answer, the low alert waits for the next run of that check. That can take one interval of the check. When the zone moves to another new serial, the service sends the waiting moves at once. The low alert does not come when the new serial equals one that was reported before, for example when a zone is restored with its old serial.
 
 **Routes.** The routes to your nameservers and hosts are not watched. A route hijack is not seen.
 
@@ -26,6 +26,8 @@ osk-dns-watcher compares what the servers of your domains answer with your expec
 - When the parent zone gives no NS set, or the servers give more than four different NS sets, `init` writes no NS line and warns. Until you add the line, a change of the nameservers gives only an update of the medium alert about the missing line.
 - `init` writes the address lines of nameserver hosts inside the domain only when the NS line names at most eight of them. The glue of a host without an address line is not compared.
 - `init` writes no CAA line for `www`, and no `issuer` or `certname` line.
+- When `init` cannot write the NS line of a cut, for example because its servers disagree, it writes no line for the names that the cut itself serves. It lists them under `Not watched, and why:`, with "add the pair" and the NS line. A name under a declared deeper subzone keeps its line, and its first check gives the zone alert for the cut until you add the NS line of the cut.
+- `accept` writes the NS set that the parent zone refers with. When the child zone serves another set, a record-set alert follows.
 
 ## Timing
 
@@ -35,12 +37,16 @@ osk-dns-watcher compares what the servers of your domains answer with your expec
 - Names outside the domain's own zone and the CAA policies of names below the domain are checked every 5 minutes. The CAA policies are also checked at once when the serial moves.
 - Sometimes the nameservers and the DS change together, and the nameservers are put back before the next check of the parent zone. In that case, the DS alert stays high and is not raised to critical.
 - `check --expect` shows a DS difference as high. Only the service raises it to critical.
+- A change and its put-back inside one serial interval are not seen. A serial alone cannot tell them from no change.
+- A zone that two providers serve with unrelated serials can give an extra low alert.
 
 ## Nameservers and answers
 
 - Some DNS providers have many machines behind one nameserver address. For up to about a minute after a change, some of them still give the old answer. While one of them does, the alert stays open. The `RESOLVED` message can then wait for the next run of the check: 1 minute for the fast tier, 5 minutes for the others. It does not come 15 seconds after the change. In that time a slow machine can also show the old value once more after the alert ended. A new alert then opens for the old value and ends at the next run of the check.
-- One more server that gives a value that the alert already shows sends no `changed again` message. Only a new value, a new severity, or a new expected line does. The alert keeps that server all the same: a later message lists it under `seen at`, and the alert stays open while it gives no answer. Two alerts keep the servers of their first message or last update: the alert about the MTA-STS policy file, whose host answers from another address almost every time, and the alert about nameservers that give different answers.
-- An outage of the network of this machine gives no zone alert, only the alert of a failing check after its limit. A new subzone still gives the zone alert when your nameservers delegate the name to it, also when its own nameservers do not answer.
+- One more server that gives a value that the alert already shows sends no `changed again` message. Only a new value, a new severity, or a new expected line does. So does a new certificate in the alert about an authority or about a wildcard certificate. The alert keeps that server all the same: a later message lists it under `seen at`, and the alert stays open while it gives no answer. Two alerts keep the servers of their first message or last update: the alert about the MTA-STS policy file, whose host answers from another address almost every time, and the alert about nameservers that give different answers.
+- An outage of the network of this machine gives no new zone alert. An open zone alert stays, with no update. Only the alert of a failing check comes, after its limit. A cut that the file does not declare gives the zone alert also when a declared deeper zone answers, and when the servers behind the cut do not answer.
+- A name that lies more than about 48 cuts deep is not reached. The limit is 32 cuts when each level needs an address note. The alert of a failing check reports it.
+- A removed cut can stay visible to a run that starts from the cache for one check interval, so the end of its zone alert comes late. A cut that only one parent server shows can open and end the alert in turn.
 - A nameserver that gives no answer while another one answers gives no alert. The alert of a failing check opens only when no nameserver answers. Such a check does not count as OK. The `last OK` time of an alert comes from an earlier check.
 - The service does not ask a nameserver address that this machine has no route to. A check counts as OK when the other nameservers answer. Docker's default network has no IPv6, so on that network the service asks no IPv6 address of a nameserver. A nameserver that gives false answers only over IPv6 is then not seen.
 - The log says once that this machine has no route to some nameserver addresses, and once that the route is back. `doctor` shows a warning. `status` does not show it.
@@ -89,7 +95,10 @@ These limits hold when the config turns on the certificate logs.
 - The terms of the source said on 17 Nov 2026 that use without a key is for personal or evaluation purposes.
 - The service does not read a list longer than 9 pages from the start again until it restarts. Until then, a fault of the source's position marker stays.
 - A source that wrongly answers with an empty list right after the service starts ends the open certificate alerts until its next true answer. A source that lies in a form that looks right is believed. Only Cert Spotter's form of answer is read.
-- A renewal after the source maps more CAA names to the authority sends one "changed again" message.
+- A renewal behind an open alert about an authority or about a wildcard certificate sends one "changed again" message. A renewal behind an open alert about hosts sends none.
+- An update of a certificate alert names the newest certificate behind it, which is not always the one that is new. A reminder can name a certificate that expired since.
+- A source that leaves out a certificate that it gave before, and lists it again later, sends one more update.
+- crt.sh can lag behind the source, or miss a certificate.
 - A certificate check that waits behind two running checks can make `status` report late checks.
 
 ## Mail
@@ -110,7 +119,8 @@ These limits hold when the config turns on the certificate logs.
 
 ## Alerts and delivery
 
-- The service cannot report its own crash. Docker starts it again. If the service was down for a minute or more, the next start sends a `DOWN` notice. A crash loop shorter than the limit of a failing check gives no alert. Docker does not restart a container that is only unhealthy. Set a [`heartbeat`](config.md#heartbeat) to an outside service that alerts when the beats stop.
+- The service cannot report its own crash. Docker starts it again. If the service did not run for a minute or more, a `DOWN` notice follows. It comes at the next start, or at the next beat when the service kept running, for example after the host slept. A gap that the service finds at a clean stop is told by a `DOWN` notice at the next start. A crash loop shorter than the limit of a failing check gives no alert. Docker does not restart a container that is only unhealthy. Set a [`heartbeat`](config.md#heartbeat) to an outside service that alerts when the beats stop.
+- A clock that steps forward by a minute or more gives a false `DOWN` notice. A host that wakes often sends a `DOWN` notice for each gap of a minute or more.
 - After a restart, the count toward the alert of a failing check starts again.
 - If the service stops after it sends a message and before the answer comes, the next start sends that message again. A webhook gets the same `id`.
 - Slack shows a bounded view. A `CHANGED` message shows 12 lines and then `and N more lines`. A record set shows 6 records and then `and N more records`. A long line ends with ` [cut]`. A webhook body holds up to 200 lines of a `CHANGED` notice and the `value` of an alert, as [Webhooks](config.md#webhooks) describes. `check` shows what the servers give now.
@@ -122,6 +132,7 @@ These limits hold when the config turns on the certificate logs.
 ## Install and update
 
 - Your config, expectations, and history live in a Docker volume, not in a folder under version control. Copy them out. [Your files](install.md#your-files) shows how.
+- `status` and `watch` need a state folder that they can write, or a running service. On a read-only mount of a stopped service, they fail.
 - The Docker log of the service has no size limit unless the Docker daemon sets one.
 - An update needs the network. Git fetches the tags, and the build pulls the base images.
 - The image holds Alpine and its CA certificates as of the release. The program holds the SQLite of the release. A fix in any of them needs a new release. The vulnerability scan of the release covers only Go code, not SQLite's own C code.

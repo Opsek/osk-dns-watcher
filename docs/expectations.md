@@ -32,6 +32,9 @@ For each domain, `init` writes these lines:
 - The A set of `*.<domain>`, or `none` when no wildcard answers.
 - The A and AAAA sets of each nameserver host inside the domain, when the NS line names at most eight such hosts. With these lines, the service compares the glue at the parent zone.
 - The `mta-sts` line, when `_mta-sts.<domain>` holds an MTA-STS record and `init` can read the policy file.
+- The NS set of each cut under the domain that the walk to an asked name passes.
+
+When an asked name is an alias, `init` writes its CNAME line in place of the set of its own type. That holds for `www.<domain>`, `*.<domain>`, `_dmarc.<domain>`, `_mta-sts.<domain>`, and the challenge names. A delegated challenge, where `_acme-challenge.<domain>` is an alias or holds an NS set, gets its CNAME or NS line. A challenge name inside a zone that is itself a delegated challenge gets no line, except the NS line of that zone.
 
 A set gets a line only when every server answered and all servers agree. An empty set gets a `none` line. `init` does not ask a server at an address that this machine has no route to, and it says how many such addresses there are. The service does the same at every check. A file for `example.com.` can look like this:
 
@@ -56,7 +59,7 @@ www.example.com. A 192.0.2.10
 _acme-challenge.www.example.com. TXT none
 ```
 
-If you get certificates through DNS challenges, remove the two `_acme-challenge` lines. Otherwise each certificate request gives an alert.
+If you get certificates through DNS challenges, remove the two `_acme-challenge` lines that say `TXT none`. Otherwise each certificate request gives an alert. Keep the CNAME or NS line of a delegated challenge.
 
 ## Line forms
 
@@ -81,7 +84,7 @@ These rules also apply:
 
 - A `DS` line is allowed only for the domain itself. The service compares it at the parent zone.
 - The A and AAAA lines of a nameserver host also check the glue that the parent zone gives for that host. Glue of a type that has no line is a difference. A host with no address line has no glue check.
-- An NS line for a name under the domain declares a subzone. The service then expects that subzone to answer for the names under it. An answer from a subzone that the file does not declare gives an alert.
+- An NS line for a name under the domain declares a subzone. The service then expects that subzone to answer for the names under it. A cut that the file does not declare on the path to a name gives an alert, also when a declared deeper zone answers. [Delegation and nameservers](alerts.md#delegation-and-nameservers) in alerts.md describes that alert. `accept` adds the NS line of such a cut.
 - The service also checks the names outside the domain's own zone that exact lines point at. Each such name must still exist. A line points at a name through an alias, an MX record, an SPF include or redirect, or a nameserver.
 - A line holds only printable ASCII and tabs. A file holds at most 4 MiB, and at most 10000 lines besides the `domain` line and the comments.
 
@@ -129,7 +132,7 @@ Run that command with `./` in front: `./osk-dns-watcher accept --config /data/co
 ./osk-dns-watcher snapshot example.com. s1._domainkey.example.com. TXT
 ```
 
-With only the domain, `snapshot` prints the NS and DS lines and the address lines of the nameserver hosts inside the domain. For each set that it cannot take, it prints a line `# not written: <name> <type>: <reason>`, and the command then exits with 1. Copy the lines that you trust into the file.
+With only the domain, `snapshot` prints the NS and DS lines and the address lines of the nameserver hosts inside the domain. For each name that you ask, it also prints the NS line of each cut that the walk to the name passes. `snapshot` never asks a CNAME by itself. When a name is an alias, give it `<name> CNAME`. For each set that it cannot take, it prints a line `# not written: <name> <type>: <reason>`, and the command then exits with 1. Copy the lines that you trust into the file.
 
 ### By hand
 

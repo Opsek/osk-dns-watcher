@@ -28,7 +28,7 @@ The headline starts with an emoji and the severity:
 
 Later messages of the same alert add words after the severity:
 
-- `, changed again` when the servers show a value that the alert did not show before, or when the severity or the expected line changed. A server that shows a value that the alert already shows adds no message.
+- `, changed again` when the servers show a value that the alert did not show before, or when the severity or the expected line changed. The alert about an authority and the alert about a wildcard certificate also send it for each certificate that they did not tell before, a renewal too. A server that shows a value that the alert already shows adds no message.
 - `, raised from <severity>` when the severity goes up.
 - `, still open` for a reminder. Reminders come only when the config sets `remind`.
 
@@ -45,7 +45,7 @@ A channel gets the messages of an alert when the highest severity of the alert r
 | **HIGH** · DS of `example.com.` changed at the parent zone | The DS set at the parent zone differs from the DS line, or is gone. The service raises it to **CRITICAL** when the nameservers alert of the domain is open. It then stays **CRITICAL**. | If you did not change your DNSSEC keys, contact your registrar now. If you did, run `accept`. |
 | **CRITICAL** · `example.com.` does not exist at the parent zone | The parent zone says that the domain does not exist. | Contact your registrar now. The registration may have expired, been deleted, or been transferred. |
 | **MEDIUM** · `example.com. NS` has no expectation and is not checked | The file has no NS line or no DS line, so the service cannot judge that set. | Run `accept` to add the line. If `accept` refuses, add the line by hand. |
-| **HIGH** · `shop.example.com.` is answered from an unexpected zone | A name of the file is answered from a zone other than the one that the file declares, for example a new subzone. The alert comes when that zone answers, or when your nameservers delegate the name to a subzone that the file does not declare. An outage of the network of this machine gives neither, so then only the alert of a failing check comes. | If you did not create this zone, check the delegations under your domain at your DNS provider. If you did, add its NS line by hand. |
+| **HIGH** · the zones on the path to `shop.example.com. A` differ from the file | The walk to a name of the file passed a cut that the file does not declare, for example a new subzone. The alert comes also when a declared deeper zone answers, and when the servers behind the cut fail. It comes too when another zone than the expected one serves the name. An outage of the network of this machine gives no new zone alert, and an open one stays with no update. The end message says that the zones match the file again. | If you did not create the zone shown, check the delegations under your domain at your DNS provider now. If you did, run `accept`. If `accept` refuses, add or remove the NS line by hand. An NS line must match the NS set that its zone serves, and the delegation must give the same set. |
 | **MEDIUM** · the nameservers of `example.com.` give different answers for `www.example.com. A` | Each nameserver has given its own answer, steadily, for 10 to 50 minutes. The file allows each answer. | Find out why one nameserver answers otherwise. It may be out of date or not yours. |
 
 ## Records
@@ -61,10 +61,12 @@ A channel gets the messages of an alert when the highest severity of the alert r
 |---|---|---|
 | **HIGH** · `old.example.net.` does not exist, and an alias in `example.com.` points at it | A CNAME or DNAME of the file points at a name that does not exist. Whoever creates that name receives the traffic of the alias. | Change or remove the alias now. |
 | **CRITICAL** · nameserver `ns2.example.net.` of `example.com.` does not exist | The NS line names a host that does not exist. Whoever creates that host can answer for your domain. | Replace the host at your registrar now, or restore it. |
-| **CRITICAL** · nameserver `ns2.example.net.` of the subzone `lab.example.com.` does not exist | The NS line of a subzone names a host that does not exist, and the NS line of the domain does not name it. Whoever creates that host can answer for the subzone. | Replace the host in the NS records of the subzone at your DNS provider now, or restore it. |
+| **CRITICAL** · nameserver `ns2.example.net.` of the subzone `lab.example.com.` does not exist | The NS line of a subzone names a host that does not exist, and the NS line of the domain does not name it. Whoever creates that host can answer for the subzone. When one missing host serves several subzones, the headline lists up to 6 of them, then "and N more". | Replace the host in the NS records of the subzone at your DNS provider now, or restore it. For several subzones, the action says "these subzones". |
 | **HIGH** · `mx.example.net.` does not exist, and the mail records of `example.com.` point at it | An MX record, or an SPF include or redirect, names a name that does not exist. Whoever creates that name can receive or send mail as your domain. | Change the MX or SPF record now. |
 
 The service checks only the names outside the domain's own zone, every 5 minutes.
+
+The block of these alerts shows the line of the file that points at the missing name under `record`, where other alerts show `expected`.
 
 ## Mail
 
@@ -96,12 +98,18 @@ For each mail alert, if you did not make the change, restore the record or the p
 
 The last three alerts come only when the config turns on the certificate logs. See [Certificates](config.md#certificates) in config.md.
 
+The block of each of these three alerts starts with a line `cert`. It names the authority and the not-before time of the newest certificate behind the alert, and "and N more" for the others. The newest is the one that the source found last. After the action, a link to crt.sh follows when the source gives the SHA-256 of that certificate. An end message has no link.
+
+The alert about an authority and the alert about a wildcard certificate tell each new certificate with a `changed again` message, a renewal too. A restart tells nothing again. A renewal behind an open alert about hosts sends nothing.
+
+A delegated challenge is a `_acme-challenge` name that is a CNAME, or that holds an NS set. `init` and `snapshot` write its CNAME or NS line. A change of its target gives the **HIGH** record-set alert. The target of a challenge CNAME gives a dangling-name alert only when its zone is no longer delegated. A target name that does not exist inside a live zone is the normal state between requests.
+
 ## The watch itself
 
 | Headline | What it means | What to do |
 |---|---|---|
 | **MEDIUM** · the records check of `www.example.com. A` has had no usable answer for too long | No server gave a usable answer for too long. An address that this machine has no route to gives no answer. At the default intervals, too long is 5 minutes for the `parent` and `fast` checks, 15 minutes for the `other` and `serial` checks, and 30 minutes for the certificate source. Until a server answers, the service does not see a change there. | Find out why no server answers this machine. For the `delegation` and `ds` checks, the servers are those of the parent zone. For a name outside the domain, such as a mail host, they are the servers of the zone of that name. For a name in a subzone, they are the nameservers of the subzone. For the policy file or the certificate source, the log of the service names the reason. |
-| **LOW** · the zone `example.com.` changed, and no check saw a watched record change | The zone serial moved, and no check saw a watched record change at that time. A check that gave no answer then saw nothing, and its own alert says so. The cause is a change of a record that the file does not watch, or a change that was undone. While an alert of a watched record of the zone is open, this alert waits for the next check of that record. That can take one interval of the check. It does not come for a serial that was reported before. | If you did not change the zone, find out who did. Only a zone transfer shows which record changed. |
+| **LOW** · the zone `example.com.` changed, and no check saw a watched record change | The zone serial moved, and no check saw a watched record change at that time. A check that gave no answer then saw nothing. Its own alert comes only at its limit, so this alert can come first. The cause is a change of a record that the file does not watch, or a change that was undone. This alert waits for the next run of each check that has an open alert, and of each zone check that gave no answer. That can take one interval of the check. When the zone moves to another new serial, the service sends the waiting moves at once. The alert does not come for a serial that was reported before. | If you did not change the zone, find out who did. Only a zone transfer shows which record changed. |
 | **MEDIUM** · the expectations file of `example.com.` is not valid | The file has a fault. The service goes on with the last valid file. | Fix the file. `validate` names each fault. |
 
 In the first headline, the word after "the" is the kind of check: `delegation`, `ds`, `records`, `serial`, `wildcard`, `policy`, or `certificates`.
@@ -113,7 +121,7 @@ Notices go to every channel, whatever its `min_severity`. They have no severity 
 | Headline | What it means | What to do |
 |---|---|---|
 | **TEST** · osk-dns-watcher can send to this channel | `test-alert` or `doctor` asked for it. `start.sh` sends one at its end. | Nothing. |
-| **DOWN** · osk-dns-watcher did not run for 7 min 34 s | At its start, the service found that it had not run for a minute or more. It did not see the changes of that time when they happened. | If you did not stop it, find out who did. |
+| **DOWN** · osk-dns-watcher did not run for 7 min 34 s | The service found a gap of a minute or more since its last beat. It comes at a start, and at a beat while the service runs, for example after the host slept or the process was paused. No check ran in that time, so the service did not see the changes of that time when they happened. Each gap sends one notice. The block shows `last beat` and `back at`. | If you did not stop osk-dns-watcher or put its host to sleep, find out why. |
 | **CHANGED** · the expectations of `example.com.` changed | The file changed. Lines that start with `- ` show what was removed, and lines that start with `+ ` show what was added. Lines that start with `closed ` show the alerts that the removed lines ended. | If you did not make this change, find out who did and restore the file. |
 
 ## How an alert ends

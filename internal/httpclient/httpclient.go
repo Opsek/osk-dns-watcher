@@ -53,7 +53,7 @@ var ErrNotPermitted = errors.New("network: no permitted address")
 type Client struct {
 	hosts []string
 	http  *http.Client
-	get   *http.Client // the same transport, with the timeout of Get
+	get   *http.Client // the same transport; Get puts its timeout in the context
 }
 
 type Response struct {
@@ -150,7 +150,7 @@ func newClient(hosts []string, roots *x509.CertPool, dial func(ctx context.Conte
 	return &Client{
 		hosts: slices.Clone(hosts),
 		http:  &http.Client{Transport: transport, Timeout: Timeout, CheckRedirect: noRedirect},
-		get:   &http.Client{Transport: transport, Timeout: GetTimeout, CheckRedirect: noRedirect},
+		get:   &http.Client{Transport: transport, CheckRedirect: noRedirect},
 	}
 }
 
@@ -177,6 +177,10 @@ func (c *Client) Post(ctx context.Context, rawURL, contentType string, body []by
 // gives ErrTooLarge and no body, so that a cut text is never read. Each
 // header is set after "Accept: application/json".
 func (c *Client) Get(ctx context.Context, rawURL string, limit int64, headers ...Header) (Response, error) {
+	// In the context, not in http.Client.Timeout, so that the deadline of ctx
+	// is the earlier of this one and the caller's.
+	ctx, cancel := context.WithTimeout(ctx, GetTimeout)
+	defer cancel()
 	// The transport calls GotConn on this goroutine, before Do returns, and
 	// only once the TLS handshake has checked the certificate.
 	var addr netip.AddrPort
@@ -193,9 +197,16 @@ func (c *Client) Get(ctx context.Context, rawURL string, limit int64, headers ..
 	// caller reads the body whole or not at all.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	_ = resp.Body.Close()
+	end, _ := ctx.Deadline()
 	switch {
 	case err != nil:
 		return Response{}, doError(err)
+	case !time.Now().Before(end):
+		// net/http may still hand over an answer that came in as the
+		// deadline passed, such as the empty 200 that a server writes when
+		// the client hangs up at the deadline. The clock decides, not
+		// ctx.Err: the timer of ctx may fire late.
+		return Response{}, ErrTimeout
 	case int64(len(data)) > limit:
 		return Response{}, ErrTooLarge
 	}

@@ -320,6 +320,27 @@ func TestGetTimesOutWithContext(t *testing.T) {
 	}
 }
 
+// hclPastCtx is a context whose deadline has passed but whose timer has not
+// fired, so net/http goes on with the request. It holds still the race in
+// which the transport hands over an answer that came in at the deadline.
+type hclPastCtx struct{ context.Context }
+
+func (hclPastCtx) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }
+
+// An answer that comes back after the deadline is a timeout, never an
+// answer: a host that hangs must not read as one that served an empty file.
+func TestGetAnswerAfterDeadline(t *testing.T) {
+	var requests atomic.Int64
+	srv, host, pool := hclServer(t, func(w http.ResponseWriter, r *http.Request) { requests.Add(1) })
+	resp, err := httpclient.New([]string{host}, pool).Get(hclPastCtx{context.Background()}, srv.URL+"/", 100)
+	if !errors.Is(err, httpclient.ErrTimeout) || resp.Status != 0 {
+		t.Errorf("an answer after the deadline: status %d, error %v; want ErrTimeout and no answer", resp.Status, err)
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("the server got %d requests, want 1: the answer must have come back", n)
+	}
+}
+
 // Get is not bound by the 10 s of Post: an answer that takes 11 s arrives.
 func TestGetWaitsLongerThanPost(t *testing.T) {
 	t.Parallel()

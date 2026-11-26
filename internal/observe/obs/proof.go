@@ -43,3 +43,16 @@ type Observation struct {
 	Walk     []Answer     // every answer the walk tried or used, in order; proof only, decisions read Answers
 	Answers  []Answer     // one per (NS host, address) of Zone, sorted by host (dnswire.Compare), then address; never empty
 }
+
+// ServerText gives "<addr> <host>", each "-" when not known. A server whose
+// name is not known has the root as its name.
+func ServerText(s Server) string {
+	addr, host := "-", "-"
+	if s.Addr.IsValid() {
+		addr = s.Addr.String()
+	}
+	if s.Name.LabelCount() > 0 {
+		host = s.Name.Lower().String()
+	}
+	return addr + " " + host
+}

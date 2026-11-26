@@ -431,22 +431,9 @@ func newFinding(r Rule, o obs.Observation, expected string, seen []Seen) Finding
 func value(seen []Seen) string {
 	lines := make([]string, len(seen))
 	for i, s := range seen {
-		lines[i] = serverText(s.Answer.Server) + " " + s.Text
+		lines[i] = obs.ServerText(s.Answer.Server) + " " + s.Text
 	}
 	return strings.Join(lines, "\n")
-}
-
-// serverText writes "-" for a server with no address, and for a server whose
-// name is not known, which observe gives as the root.
-func serverText(s obs.Server) string {
-	addr, host := "-", "-"
-	if s.Addr.IsValid() {
-		addr = s.Addr.String()
-	}
-	if s.Name.LabelCount() > 0 {
-		host = s.Name.Lower().String()
-	}
-	return addr + " " + host
 }
 
 // Decide gives the changes of the open alerts of the observed check. Open
@@ -632,7 +619,7 @@ func changed(was, f Finding) bool {
 func withoutServers(ls []string, seen []Seen) []string {
 	for i, l := range ls {
 		for _, s := range seen {
-			if v, ok := strings.CutPrefix(l, serverText(s.Answer.Server)+" "); ok {
+			if v, ok := strings.CutPrefix(l, obs.ServerText(s.Answer.Server)+" "); ok {
 				ls[i] = v
 				break
 			}

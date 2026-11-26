@@ -455,17 +455,8 @@ func noAnswerText(s obs.Server, reason fmt.Stringer) string {
 	return strings.Join(who, " ") + " gave no answer (" + reason.String() + ")"
 }
 
-// serverText gives "<addr> <host>", each "-" when not known.
-func serverText(s obs.Server) string {
-	addr, host := "-", "-"
-	if s.Addr.IsValid() {
-		addr = s.Addr.String()
-	}
-	if s.Name.LabelCount() > 0 {
-		host = s.Name.Lower().String()
-	}
-	return addr + " " + host
-}
+// serverText is the short name of obs.ServerText in this package.
+var serverText = obs.ServerText
 
 // dropForeignZones removes the line of each name under the domain whose
 // records check found it in another zone than the file expects: else the

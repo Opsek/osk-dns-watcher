@@ -53,7 +53,7 @@ func ZoneChanges(domain dnswire.Name, moves []Move, open []Finding, now time.Tim
 	}
 	lines := make([]string, len(moves))
 	for i, m := range moves {
-		lines[i] = serverText(m.Server) +
+		lines[i] = obs.ServerText(m.Server) +
 			" serial " + strconv.FormatUint(uint64(m.From), 10) + " until " + m.Until.UTC().Format(moveTime) +
 			", " + strconv.FormatUint(uint64(m.To), 10) + " since " + m.Since.UTC().Format(moveTime)
 	}

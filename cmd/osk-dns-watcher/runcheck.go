@@ -653,12 +653,5 @@ func certsLine(t schedule.Tier, c obs.Certificates) string {
 // movedLine names a server as the proof of an alert does: "-" for no
 // address, and for a server whose name is not known.
 func movedLine(domain dnswire.Name, mv decide.Move) string {
-	addr, host := "-", "-"
-	if mv.Server.Addr.IsValid() {
-		addr = mv.Server.Addr.String()
-	}
-	if mv.Server.Name.LabelCount() > 0 {
-		host = mv.Server.Name.Lower().String()
-	}
-	return fmt.Sprintf("moved %s %s %s serial %d to %d", domain.Lower().String(), addr, host, mv.From, mv.To)
+	return fmt.Sprintf("moved %s %s serial %d to %d", domain.Lower().String(), obs.ServerText(mv.Server), mv.From, mv.To)
 }

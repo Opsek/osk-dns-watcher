@@ -30,7 +30,7 @@ type Schedule struct {
 	serials     []sighting // one per address of the domain's servers
 	known       []uint32   // serials that tell nothing new, the one seen last at the end; see know
 	serialMoved bool       // the last serial run saw a move
-	quiet       time.Time  // when the last serial run with a usable answer and no move was judged
+	seen        time.Time  // when the last serial run with a usable answer was judged
 	noticed     time.Time  // latest start of a run of a zone check that gave a notice of its own
 	moved       time.Time  // when the last move was seen
 	round       *round     // nil when no round is pending
@@ -70,9 +70,12 @@ type move struct {
 type round struct {
 	moves   []move          // one per address, in order of first sight
 	pending map[string]bool // the zone checks still to run
-	// since is quiet when the round was created: the serial was last seen
-	// quiet before the first move of the round, and a quiet serial run while
-	// a slow check holds the round must not hide a notice of that move.
+	// since is when the serial run before the one that saw the round's first
+	// move was judged. That run did not show the change yet, so a run that
+	// started after it may have seen the change; a run that started before
+	// it cannot have, whatever serial runs that only moved to known serials
+	// came between. A serial run judged while a slow check holds the round
+	// must not hide a notice of that move.
 	since time.Time
 	from  time.Time // runs count for the round from the last move of an address new to it
 	// unsure holds the zone checks whose run since from cannot show that the
@@ -266,14 +269,16 @@ func (s *Schedule) Done(o obs.Observation, now time.Time) Report {
 			r.Moves = append(r.Moves, m.Move)
 		}
 		s.serialMoved = len(moves) > 0
-		// Not o.Start: a zone check that started in the same tick saw the
-		// zone at the same moment, so its notice shows no later change.
 		if usable && !s.serialMoved {
-			s.quiet = now
 			r.Quiet = s.round == nil && s.wait == nil && len(s.held) == 0
 		}
 		if s.serialMoved {
 			s.startRound(moves, now)
+		}
+		// Not o.Start: a zone check that started in the same tick saw the
+		// zone at the same moment, so its notice shows no later change.
+		if usable {
+			s.seen = now
 		}
 	}
 	return r
@@ -453,10 +458,11 @@ func soaSerial(r obs.Result) (uint32, bool) {
 // A later move never puts off the report of earlier moves. Moves that wait
 // for the next own run of a check keep that wait: a move that shows no other
 // change, to a serial they go to or to a known one, joins them; any other
-// move lets them go at the next Judged and starts a round of its own. A
-// round with no notice in its window is let go the same way by a move to
-// another new serial, so that a check slower than the serial interval
-// cannot hold it while the serial keeps moving.
+// move lets them go at the next Judged and starts a round of its own. A move
+// to another new serial also ends a running round: explained when a notice
+// came in its window, else let go the same way, so that a check slower than
+// the serial interval cannot hold it while the serial keeps moving. The new
+// change needs a notice of its own: one from before it explains nothing.
 func (s *Schedule) startRound(moves []move, now time.Time) {
 	s.moved = now
 	if w := s.wait; w != nil {
@@ -468,13 +474,17 @@ func (s *Schedule) startRound(moves []move, now time.Time) {
 		}
 		w.other = true
 	}
-	if r := s.round; r != nil && s.wait == nil && !s.noticed.After(r.since) && otherChange(r.moves, moves) {
-		// With no check pending, the next Judged lets the moves go.
-		s.wait = &wait{moves: r.moves}
+	if r := s.round; r != nil && s.wait == nil && otherChange(r.moves, moves) {
 		s.round = nil
+		if s.noticed.After(r.since) {
+			s.explain(r.moves)
+		} else {
+			// With no check pending, the next Judged lets the moves go.
+			s.wait = &wait{moves: r.moves}
+		}
 	}
 	if s.round == nil {
-		s.round = &round{since: s.quiet}
+		s.round = &round{since: s.seen}
 	}
 	r := s.round
 	// A further move of an address that the round has, as a stale machine
@@ -599,13 +609,11 @@ func (s *Schedule) judgeRound(k string, o obs.Observation, stands bool, next, no
 		return false
 	}
 	s.round = nil
-	// A notice from a run that started after the serial was last seen quiet
+	// A notice from a run that started after the serial run before the move
 	// told the operator of a change in the window in which the serial moved:
 	// the move is that change, or comes with it.
 	if s.noticed.After(r.since) {
-		for _, m := range r.moves {
-			s.know(m.To)
-		}
+		s.explain(r.moves)
 		return false
 	}
 	// A later run of an unsure check may still give the notice of the moves.
@@ -638,9 +646,7 @@ func (s *Schedule) judgeWait(k string, o obs.Observation, notice bool) bool {
 	}
 	if !w.other && !w.noticed.IsZero() && o.Key.Kind == obs.KindSerial && !decide.Failed(o) && o.Start.After(w.noticed) {
 		s.wait = nil
-		for _, m := range w.moves {
-			s.know(m.To)
-		}
+		s.explain(w.moves)
 		return false
 	}
 	if w.other || len(w.pending) == 0 && w.noticed.IsZero() {
@@ -649,6 +655,14 @@ func (s *Schedule) judgeWait(k string, o obs.Observation, notice bool) bool {
 		return true
 	}
 	return false
+}
+
+// explain drops moves that a notice told: their serials are known from then
+// on.
+func (s *Schedule) explain(moves []move) {
+	for _, m := range moves {
+		s.know(m.To)
+	}
 }
 
 // hold adds moves to the held ones. A move to a known serial tells nothing

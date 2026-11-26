@@ -647,11 +647,16 @@ func TestFailedZoneRunHoldsTheRoundUntilTheNextRunOfItsCheck(t *testing.T) {
 	schWantJudged(t, "the next usable run", moves, ok, true, schBothMoved)
 }
 
+// A move to another new serial ends the round that a notice explains: its
+// moves are never told. The notice's run began after the serial run that saw
+// the first move was judged, so it may have seen the change of the next
+// serial run too: that move is explained as well.
 func TestExplainedRoundStaysExplainedAfterAnotherMove(t *testing.T) {
 	zone := schZoneKeys(t)
 	s := schMoved(t)
 	change := decide.Change{Op: decide.OpOpen, Finding: decide.Finding{Rule: decide.RuleRecordSet, Check: zone[0]}, At: schSec(9)}
-	schEnd(t, s, schUsable(t, zone[0], schSec(8)), schSec(9), change)
+	// The move starts the run once the serial run is judged, at T0+8s.
+	schEnd(t, s, schUsable(t, zone[0], schSec(8).Add(time.Millisecond)), schSec(9), change)
 	schSerialRuns(t, s, schSerialObs(t, schSec(14), 3, 3))
 	schStart(t, s, schSec(15), zone[0])
 	for _, k := range zone[1:] {
@@ -1093,7 +1098,7 @@ type schSeen struct {
 type schRound struct {
 	pending map[string]bool
 	moves   []schEntry
-	since   time.Time // the quiet instant when the round was created
+	since   time.Time // when the serial run before the round's first move was judged
 	from    time.Time // the last move of an address new to the round: runs count from then
 	// unsure holds the zone checks whose run since the last move failed or had
 	// an open record-set or zone alert, with the start of their next own run.
@@ -1151,7 +1156,7 @@ type schModel struct {
 	serials    map[string]schSeen
 	known      map[uint32]bool // first seen at an address, or told; a set, as the cases give serials 1 to 4 only, far below the bound
 	moved      time.Time
-	quiet      time.Time       // when the last serial run with an answer and no move was judged
+	seen       time.Time       // when the last serial run with an answer was judged
 	noticed    time.Time       // the latest start of a run of a zone check with a notice of its own
 	judgedOnce map[string]bool // the keys judged since the plan was made or replaced
 	early      int             // rounds that a notice started before their move explained
@@ -1160,6 +1165,7 @@ type schModel struct {
 	folds      int             // moves that joined a wait
 	others     int             // waits that a move to another new serial let go
 	splits     int             // rounds with no notice that a move to another new serial let go
+	cuts       int             // rounds with a notice that a move to another new serial ended
 	flaps      int             // moves of an address that the round has, which start nothing again
 	waitEnds   int             // waits that a notice explained
 	round      *schRound
@@ -1333,15 +1339,23 @@ func (m *schModel) serialRun(o obs.Observation, now time.Time) []decide.Move {
 		}
 		w.other = true
 	}
-	// Another change while a round with no notice runs: the round's moves
-	// are told, and the move starts a round of its own.
-	if r := m.round; r != nil && m.wait == nil && !m.noticed.After(r.since) && schOther(r.moves, entries) {
-		m.wait = &schWait{moves: r.moves, other: true}
+	// Another change ends a running round: explained when a notice came in
+	// its window, else its moves are told. The move starts a round of its
+	// own, which a notice from before it does not explain.
+	if r := m.round; r != nil && m.wait == nil && schOther(r.moves, entries) {
 		m.round = nil
-		m.splits++
+		if m.noticed.After(r.since) {
+			for _, e := range r.moves {
+				m.known[e.move.To] = true
+			}
+			m.cuts++
+		} else {
+			m.wait = &schWait{moves: r.moves, other: true}
+			m.splits++
+		}
 	}
 	if m.round == nil {
-		m.round = &schRound{since: m.quiet}
+		m.round = &schRound{since: m.seen}
 	}
 	r := m.round
 	// Only an address that is new to the round makes every zone check run
@@ -1421,8 +1435,8 @@ func (m *schModel) judged(o obs.Observation, failed, moved bool, open []decide.F
 	if notice && o.Start.After(m.noticed) {
 		m.noticed = o.Start
 	}
-	if o.Key.Kind == obs.KindSerial && !moved && !failed {
-		m.quiet = now
+	if o.Key.Kind == obs.KindSerial && !failed {
+		m.seen = now
 	}
 	var v schVerdict
 	if m.round != nil || m.wait != nil {
@@ -1575,7 +1589,7 @@ func (m *schModel) replace(plan []Check) {
 
 type schCounts struct {
 	capped, moves, unexplained, explained, replaced, quiet, series, held, flushed, early, nothingNew int
-	waits, blind, folds, others, splits, flaps, waitEnds, stops                                      int
+	waits, blind, folds, others, splits, cuts, flaps, waitEnds, stops                                int
 }
 
 type schInFlight struct {
@@ -1963,12 +1977,12 @@ func TestScheduleProperty(t *testing.T) {
 		}
 		n.waits, n.blind, n.folds = n.waits+sim.m.waits, n.blind+sim.m.blind, n.folds+sim.m.folds
 		n.others, n.splits, n.waitEnds = n.others+sim.m.others, n.splits+sim.m.splits, n.waitEnds+sim.m.waitEnds
-		n.flaps += sim.m.flaps
+		n.flaps, n.cuts = n.flaps+sim.m.flaps, n.cuts+sim.m.cuts
 	}
 	t.Logf("seed %d: %+v", schSeed, *n)
 	if n.capped == 0 || n.moves == 0 || n.unexplained == 0 || n.explained == 0 || n.replaced == 0 || n.quiet == 0 || n.series == 0 ||
 		n.held == 0 || n.flushed == 0 || n.early == 0 || n.nothingNew == 0 ||
-		n.waits == 0 || n.blind == 0 || n.folds == 0 || n.others == 0 || n.splits == 0 || n.flaps == 0 || n.waitEnds == 0 || n.stops == 0 {
+		n.waits == 0 || n.blind == 0 || n.folds == 0 || n.others == 0 || n.splits == 0 || n.cuts == 0 || n.flaps == 0 || n.waitEnds == 0 || n.stops == 0 {
 		t.Fatalf("seed %d: the cases miss a kind of event: %+v", schSeed, *n)
 	}
 }

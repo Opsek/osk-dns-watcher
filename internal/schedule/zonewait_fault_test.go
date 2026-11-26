@@ -70,7 +70,8 @@ func TestDelegationToASilentServerIsToldByItsZoneAlertAlone(t *testing.T) {
 	open := zcOpen(decide.RuleZone, apex)
 	l := &zwLog{t: t, s: rndNew(t)}
 	l.serial(schSec(7), 2, 2)
-	l.end(schFailed(t, apex, schSec(8)), schSec(9), nil, rndChange(decide.RuleZone, decide.OpOpen, apex))
+	// The move starts the run once the serial run is judged, at T0+8s.
+	l.end(schFailed(t, apex, schSec(8).Add(time.Millisecond)), schSec(9), nil, rndChange(decide.RuleZone, decide.OpOpen, apex))
 	l.zone(ns, schSec(8), nil)
 	l.zone(www, schSec(8), nil)
 	l.serial(schSec(14), 3, 3)
@@ -109,6 +110,60 @@ func TestUnwatchedChangeBeforeAPutBackThatJoinsItsRoundIsTold(t *testing.T) {
 	first := rndMove(1, schT0, 1, schSec(7), 2)
 	if !slices.ContainsFunc(l.told, func(s string) bool { return strings.Contains(s, first) }) {
 		t.Errorf("the unwatched change (serial 1 to 2) was never told; told %q", l.told)
+	}
+}
+
+// The watched record of shop changes and its alert stays open; one address
+// then flaps between the old and the new serial; a TXT record that no line
+// watches is added 37 s after the change and removed 61 s later; shop is put
+// back 55 s after that. These are the times of a run on a real provider.
+// The add came long after the run that gave the notice of shop, and serial
+// runs between showed it not yet, though none was quiet: it is told, the
+// removal as an update, and the put-back by the end of the shop alert.
+func TestStandingAlertWithAFlappingAddressTellsBothUnwatchedChanges(t *testing.T) {
+	zone := schZoneKeys(t)
+	apex, ns, shop := zone[0], zone[1], zone[2]
+	open := zcOpen(decide.RuleRecordSet, shop)
+	at := func(ms int) time.Time { return schT0.Add(time.Duration(ms) * time.Millisecond) }
+	l := &zwLog{t: t, s: rndNew(t)}
+	// serial ends a serial run that started at ms, judged 70 ms later.
+	serial := func(ms int, s1, s2 uint32) { l.end(schSerialObs(t, at(ms), s1, s2), at(ms+70), nil) }
+	// round ends the zone checks that the serial run at ms started, with the
+	// open findings and the changes of shop given.
+	round := func(ms int, mine []decide.Finding, changes ...decide.Change) {
+		l.end(schUsable(t, apex, at(ms+80)), at(ms+150), nil)
+		l.end(schUsable(t, ns, at(ms+80)), at(ms+150), nil)
+		l.end(schUsable(t, shop, at(ms+80)), at(ms+160), mine, changes...)
+	}
+	serial(12863, 1, 1)
+	serial(27871, 2, 2) // shop changed
+	round(27871, nil, rndChange(decide.RuleRecordSet, decide.OpOpen, shop))
+	serial(42881, 1, 2) // ns1 back at the old serial
+	round(42881, open)
+	serial(57882, 2, 2) // and forward again
+	round(57882, open)
+	serial(72891, 3, 3) // the TXT record added
+	round(72891, open)
+	for ms := 87900; ms < 132000; ms += 15000 {
+		serial(ms, 3, 3)
+	}
+	serial(132915, 4, 4) // the TXT record removed
+	round(132915, open)
+	serial(147923, 4, 4)
+	serial(162927, 4, 4)
+	serial(177937, 5, 4) // shop put back, seen first at ns1
+	round(177937, open, rndChange(decide.RuleRecordSet, decide.OpResolve, shop))
+	serial(192946, 5, 5)
+	round(192946, nil)
+	for ms := 207951; ms < 700000; ms += 15000 {
+		serial(ms, 5, 5)
+	}
+	if len(l.told) != 2 || !strings.Contains(l.told[0], " serial 2 until ") || !strings.Contains(l.told[0], ", 3 since ") ||
+		!strings.Contains(l.told[1], " serial 3 until ") {
+		t.Errorf("the moves were told %q, want the add (serial 2 to 3), then the removal (serial 3 on)", l.told)
+	}
+	if got := l.s.Flush(at(700001)); len(got) != 0 {
+		t.Errorf("Flush gave %q, want nothing", schMoveTexts(got))
 	}
 }
 

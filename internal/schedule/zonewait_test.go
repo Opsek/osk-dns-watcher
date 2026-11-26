@@ -159,7 +159,9 @@ func TestPutBackWithLagAfterTwoToldChanges(t *testing.T) {
 	l.zone(shop, schSec(666), open)
 	l.serial(schSec(672), 4, 4)
 	others(l, schSec(673))
-	l.zone(shop, schSec(673), open, rndChange(decide.RuleRecordSet, decide.OpResolve, shop))
+	// The backward move starts the run once the serial run is judged, at
+	// T0+673s.
+	l.zone(shop, schSec(673).Add(time.Millisecond), open, rndChange(decide.RuleRecordSet, decide.OpResolve, shop))
 	l.serial(schSec(679), 5, 5)
 	others(l, schSec(680))
 	l.zone(shop, schSec(680), nil)

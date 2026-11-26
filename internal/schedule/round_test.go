@@ -335,19 +335,58 @@ func TestOneNoticeExplainsTwoMovesOfTwoServers(t *testing.T) {
 	}
 }
 
-// A notice explains the moves up to the next quiet serial run; a move after
-// that run with no notice of its own is reported.
-func TestMoveAfterAQuietSerialRunIsReportedAgain(t *testing.T) {
+// A notice explains the moves of the serial interval in which its run
+// started. A later move to a new serial needs a notice of its own, also when
+// no serial run between them was quiet.
+func TestMoveAfterTheNextSerialRunIsReportedAgain(t *testing.T) {
 	zone := schZoneKeys(t)
 	s := rndNew(t)
 	rndNotice(t, s, zone[0], schSec(7), schSec(8), rndOwn(zone[0]))
 	rndMoveRun(t, s, schSec(7), 2, 2, 2)
 	rndRound(t, s, "the explained round", schSec(8), nil)
 	rndMoveRun(t, s, schSec(22), 3, 3, 2)
-	rndRound(t, s, "a second move with no quiet run between", schSec(23), nil)
-	rndQuiet(t, s, schSec(37), 3)
-	rndMoveRun(t, s, schSec(52), 4, 4, 2)
-	rndRound(t, s, "a move after the quiet run", schSec(53), rndBoth(schSec(37), 3, schSec(52), 4))
+	rndRound(t, s, "a second move with no quiet run between", schSec(23), rndBoth(schSec(7), 2, schSec(22), 3))
+}
+
+// A notice explains a move only when its run started after the serial run
+// before the one that saw the move was judged: that serial run did not show
+// the change, so a run that started before it cannot have seen it. A serial
+// run whose only move goes back to a known serial, as a machine that lags
+// gives, counts as much as a quiet one.
+func TestNoticeExplainsAMoveOnlyWhenItsRunStartedAfterTheSerialRunBefore(t *testing.T) {
+	zone := schZoneKeys(t)
+	before := schSec(15) // the serial run before the move started at T0+14s
+	for _, back := range []bool{false, true} {
+		for _, row := range []struct {
+			name      string
+			at        time.Time
+			explained bool
+		}{
+			{"one nanosecond before", before.Add(-time.Nanosecond), false},
+			{"the same instant", before, false},
+			{"one nanosecond after", before.Add(time.Nanosecond), true},
+		} {
+			t.Run(fmt.Sprintf("%s, back to a known serial %v", row.name, back), func(t *testing.T) {
+				s := rndNew(t)
+				rndMoveRun(t, s, schSec(7), 2, 2, 2)
+				rndNotice(t, s, zone[0], schSec(8).Add(time.Millisecond), schSec(9), rndOwn(zone[0]))
+				rndRound(t, s, "the round of the first change", schSec(8), nil)
+				if back {
+					rndMoveRun(t, s, schSec(14), 1, 2, 1)
+				} else {
+					rndQuiet(t, s, schSec(14), 2)
+				}
+				rndNotice(t, s, zone[1], row.at, schSec(16), rndOwn(zone[1]))
+				rndMoveRun(t, s, schSec(21), 3, 3, 2)
+				want := []string{rndMove(1, schSec(14), map[bool]uint32{false: 2, true: 1}[back], schSec(21), 3),
+					rndMove(2, schSec(14), 2, schSec(21), 3)}
+				if row.explained {
+					want = nil
+				}
+				rndRound(t, s, "the round of the second change", schSec(22), want)
+			})
+		}
+	}
 }
 
 // A serial run with no usable answer sees no serial, so it is not a quiet
@@ -436,11 +475,12 @@ func TestEveryNoticeRuleExplainsTheNextMove(t *testing.T) {
 }
 
 // rndNoticeInRound ends the round of schMoved with a notice in the run of the
-// first zone check, which counts for the round.
+// first zone check, which counts for the round. The move starts that run
+// once the serial run is judged, at T0+8s.
 func rndNoticeInRound(t testing.TB, s *Schedule) {
 	t.Helper()
 	zone := schZoneKeys(t)
-	_, moves, ok := schEnd(t, s, schUsable(t, zone[0], schSec(8)), schSec(9), rndOwn(zone[0]))
+	_, moves, ok := schEnd(t, s, schUsable(t, zone[0], schSec(8).Add(time.Millisecond)), schSec(9), rndOwn(zone[0]))
 	schWantJudged(t, "the run with a notice", moves, ok, false, nil)
 	for _, k := range zone[1:] {
 		_, moves, ok = schEnd(t, s, schUsable(t, k, schSec(8)), schSec(9))
@@ -458,28 +498,32 @@ func TestNoticeInsideTheRoundStillExplainsIt(t *testing.T) {
 	rndRound(t, s, "a move after the quiet run", schSec(38), rndBoth(schSec(22), 2, schSec(37), 3))
 }
 
-// The notice of a counted run is a notice like any other: it explains the
-// moves that follow until a quiet serial run.
-func TestNoticeInsideTheRoundExplainsTheNextMoveToo(t *testing.T) {
+// The notice of a counted run began after the serial run that saw the first
+// move was judged, so it may have seen a change that the next serial run
+// shows first, as the second step of a change made in two steps: it
+// explains that move too. The serial cannot tell such a step from a second
+// change made in the same interval, which is then not told. A move after a
+// later serial run needs a notice of its own.
+func TestNoticeInsideTheRoundExplainsTheMoveOfTheNextSerialRun(t *testing.T) {
 	s := schMoved(t)
 	rndNoticeInRound(t, s)
 	rndMoveRun(t, s, schSec(22), 3, 3, 2)
-	rndRound(t, s, "a second move with no quiet run between", schSec(23), nil)
+	rndRound(t, s, "the move of the next serial run", schSec(23), nil)
 	rndQuiet(t, s, schSec(37), 3)
 	rndMoveRun(t, s, schSec(52), 4, 4, 2)
-	rndRound(t, s, "a move after the quiet run", schSec(53), rndBoth(schSec(37), 3, schSec(52), 4))
+	rndRound(t, s, "a move after a later serial run", schSec(53), rndBoth(schSec(37), 3, schSec(52), 4))
 }
 
 // A notice that is judged while the round is pending, from a run that does
-// not count for the round, stays a notice for the move that comes next: no
-// quiet serial run came between them.
-func TestNoticeOfARunInsideARoundThatDoesNotCountExplainsTheNextMove(t *testing.T) {
+// not count for the round, explains that round, which a move to another new
+// serial ends; the new move needs a notice of its own.
+func TestNoticeOfARunInsideARoundThatDoesNotCountExplainsItsRoundOnly(t *testing.T) {
 	zone := schZoneKeys(t)
 	s := rndNew(t)
 	rndMoveRun(t, s, schSec(7), 2, 2, 2)
 	rndNotice(t, s, zone[0], schSec(5), schSec(9), rndOwn(zone[0]))
 	rndMoveRun(t, s, schSec(21), 3, 3, 2)
-	rndRound(t, s, "the round of both moves", schSec(22), nil)
+	rndRound(t, s, "the round of the second move", schSec(22), rndBoth(schSec(7), 2, schSec(21), 3))
 }
 
 // rndQuietInRound judges a quiet serial run while the round of schMoved waits
@@ -520,10 +564,10 @@ func TestQuietSerialRunInsideARoundCountsForTheNextRound(t *testing.T) {
 	rndRound(t, s, "the round after the quiet run", schSec(22), rndBoth(schSec(14), 2, schSec(21), 3))
 }
 
-// A second move while the round runs does not renew the quiet instant of the
-// round, so the notice that is judged inside it, from before the quiet serial
-// run, still explains it.
-func TestSecondMoveKeepsTheQuietInstantOfTheRound(t *testing.T) {
+// A move to another new serial while a round with a notice runs ends that
+// round, explained, also after a quiet serial run inside it; the notice,
+// from before that quiet run, does not explain the new move.
+func TestMoveToANewSerialEndsTheRoundThatItsNoticeExplains(t *testing.T) {
 	zone := schZoneKeys(t)
 	s := rndNew(t)
 	rndMoveRun(t, s, schSec(7), 2, 2, 2)
@@ -531,7 +575,7 @@ func TestSecondMoveKeepsTheQuietInstantOfTheRound(t *testing.T) {
 	_, moves, ok := schEnd(t, s, schSerialObs(t, schSec(14), 2, 2), schSec(15))
 	schWantJudged(t, "a serial run with no move while the round is pending", moves, ok, false, nil)
 	rndMoveRun(t, s, schSec(21), 3, 3, 2)
-	rndRound(t, s, "the round of both moves", schSec(22), nil)
+	rndRound(t, s, "the round of the second move", schSec(22), rndBoth(schSec(14), 2, schSec(21), 3))
 }
 
 // Only a usable run counts as the first run of a check. The first run after

@@ -469,7 +469,8 @@ func (s *Schedule) startRound(moves []move, now time.Time) {
 		w.other = true
 	}
 	if r := s.round; r != nil && s.wait == nil && !s.noticed.After(r.since) && otherChange(r.moves, moves) {
-		s.wait = &wait{moves: r.moves, other: true}
+		// With no check pending, the next Judged lets the moves go.
+		s.wait = &wait{moves: r.moves}
 		s.round = nil
 	}
 	if s.round == nil {
@@ -548,7 +549,13 @@ func (s *Schedule) Judged(o obs.Observation, open []decide.Finding, changes []de
 	if s.wait != nil || s.round != nil {
 		inRound := s.round != nil
 		told := s.wait != nil && s.judgeWait(k, o, notice)
-		if inRound && s.judgeRound(k, o, stands(k, open), o.Start.Add(s.plan[i].Interval), now) {
+		// The next own run of the check is due one interval after the
+		// schedule handed this run out. The run began a little later, by a
+		// lag that differs from run to run, so one interval after o.Start can
+		// fall after the start of that next run. With no start (a Replace
+		// while the run was in flight), any later run ends the wait.
+		next := s.starts[k].Add(s.plan[i].Interval)
+		if inRound && s.judgeRound(k, o, stands(k, open), next, now) {
 			told = true
 		}
 		if told {

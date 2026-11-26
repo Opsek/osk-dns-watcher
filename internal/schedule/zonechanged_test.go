@@ -163,6 +163,30 @@ func TestNextOwnRunOfTheCheckIsWhatEndsTheWait(t *testing.T) {
 	})
 }
 
+// A run begins a little after the schedule hands it out, by a lag that
+// differs from run to run. The round's run of the check began 500 ms late
+// and its next own run only 100 ms late, so that run began less than one
+// interval after the round's run: it still is the next own run, due one
+// interval after the round's run was handed out, and it ends the wait.
+func TestNextOwnRunEndsTheWaitWhateverTheLagOfItsStart(t *testing.T) {
+	zone := schZoneKeys(t)
+	apex := zone[0]
+	open := zcOpen(decide.RuleRecordSet, apex)
+	s := schMoved(t) // the zone checks were handed out at T0+8s
+	late := schSec(8).Add(500 * time.Millisecond)
+	_, moves, ok := schEndOpen(t, s, schUsable(t, apex, late), open, schSec(9))
+	schWantJudged(t, "the round's run of the check, begun late", moves, ok, false, nil)
+	for _, k := range zone[1:] {
+		_, moves, ok = schEnd(t, s, schUsable(t, k, schSec(8)), schSec(9))
+		schWantJudged(t, "the round, "+k.String(), moves, ok, false, nil)
+	}
+	due := schSec(8).Add(schIv.Fast)
+	schStart(t, s, due, apex)
+	begun := due.Add(100 * time.Millisecond)
+	_, moves, ok = schEndOpen(t, s, schUsable(t, apex, begun), open, begun.Add(time.Second))
+	schWantJudged(t, "the next own run of the check", moves, ok, true, schBothMoved)
+}
+
 // A notice of a check that the moves do not wait for tells of a change of
 // that check, which a serial move of its own shows; it does not end the wait.
 func TestNoticeOfAnotherCheckDoesNotEndTheWait(t *testing.T) {

@@ -1462,7 +1462,9 @@ func (m *schModel) judged(o obs.Observation, failed, moved bool, open []decide.F
 			if c.Zone && !o.Start.Before(r.from) && r.pending[k] {
 				delete(r.pending, k)
 				if failed || schStands(k, open) {
-					r.unsure[k] = o.Start.Add(c.Interval)
+					// Due one interval after the run was handed out, which
+					// Replace forgets.
+					r.unsure[k] = m.start[k].Add(c.Interval)
 				}
 				if failed {
 					m.blind++

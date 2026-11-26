@@ -3009,18 +3009,24 @@ func TestRunZoneChangedOfEachDomainAndABlindZoneCheck(t *testing.T) {
 		func(text string) bool {
 			return strings.HasPrefix(text, "moved other.test. "+s.addr+" ") && strings.HasSuffix(text, " serial 1 to 2")
 		})
-	inRound, j := svc.wait(t, "the run of the blind check in the round", i, time.Now().Add(runPatience), runStartedAfter(blind, seen.at))
-	r, _, _ := runParse(inRound.text)
-	_, j = svc.wait(t, "the next run of the blind check", j+1, time.Now().Add(runPatience), runStartedAfter(blind, r.start))
+	// The round runs the blind check at once after the move, and its next own
+	// run starts one interval after that. Lines show starts to the
+	// millisecond, so a run that began just before the move can show the
+	// same time as the move; the first run that began a whole interval after
+	// the move is the next own run, whichever run was the round's.
+	own := func(text string) bool {
+		c, ok, _ := runParse(text)
+		return ok && c.key == blind && !c.start.Before(seen.at.Add(5*time.Second))
+	}
+	_, j := svc.wait(t, "the next own run of the blind check", i, time.Now().Add(runPatience), own)
 	b, k := svc.wait(t, "the zone-changed alert of other.test.", i, time.Now().Add(runPatience), runIs("alert open low zone-changed other.test."))
 	lines := svc.stop(t)
 	if a.domain != "corp.test." || b.domain != "other.test." {
 		t.Errorf("the zone-changed alerts name the domains %q and %q", a.domain, b.domain)
 	}
-	// The alert comes right after the next run of the blind check, before a
-	// later run of it.
+	// The alert waits for that run and comes with it, before a later run.
 	if k < j || slices.ContainsFunc(lines[j+1:k], func(l runLine) bool { return runRunOf(blind)(l.text) }) {
-		t.Errorf("the zone-changed alert of other.test. did not come right after the next run of the blind check:\n%s", runDump(lines[i:]))
+		t.Errorf("the zone-changed alert of other.test. did not come with the next own run of the blind check:\n%s", runDump(lines[i:]))
 	}
 	for _, l := range lines {
 		if c, ok, _ := runParse(l.text); ok && c.key == blind && c.result == "ok" {
@@ -3047,12 +3053,21 @@ func TestRunMoveBesideAStandingDifferenceIsToldAfterTheNextRun(t *testing.T) {
 	_, i = svc.wait(t, "a serial run", i, time.Now().Add(runPatience), runRunOf(runSerialKey))
 	serial.Store(2)
 	moved, i := svc.wait(t, "the move", i, time.Now().Add(runPatience), runIs("moved corp.test. "+s.addr+" - serial 1 to 2"))
-	_, j := svc.wait(t, "the run of the NS set in the round", i, time.Now().Add(runPatience), runStartedAfter(ns, moved.at))
-	_, j = svc.wait(t, "the next run of the NS set", j+1, time.Now().Add(runPatience), runStartedAfter(ns, moved.at))
+	// The round runs the NS set at once after the move, and its next own run
+	// starts one interval after that. Lines show starts to the millisecond,
+	// so a run that began just before the move can show the same time as the
+	// move; the first run that began a whole interval after the move is the
+	// next own run, whichever run was the round's.
+	own := func(text string) bool {
+		c, ok, _ := runParse(text)
+		return ok && c.key == ns && !c.start.Before(moved.at.Add(5*time.Second))
+	}
+	_, j := svc.wait(t, "the next own run of the NS set", i, time.Now().Add(runPatience), own)
 	_, k := svc.wait(t, "the zone-changed alert", i, time.Now().Add(runPatience), runIs("alert open low zone-changed corp.test."))
-	svc.stop(t)
-	if k < j {
-		t.Errorf("the zone-changed alert opened before the second run of the NS set after the move:\n%s", runDump(svc.out.all()[i:]))
+	lines := svc.stop(t)
+	// The alert waits for that run and comes with it, before a later run.
+	if k < j || slices.ContainsFunc(lines[j+1:k], func(l runLine) bool { return runRunOf(ns)(l.text) }) {
+		t.Errorf("the zone-changed alert did not come with the next own run of the NS set:\n%s", runDump(lines[i:]))
 	}
 	runNoSecret(t, state, svc.out.String(), svc.errOut.String())
 }

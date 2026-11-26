@@ -430,13 +430,20 @@ func runCount(t *testing.T, runs map[string][]runChecked, tier string, want int,
 	}
 }
 
-// runGaps checks that the starts of one check lie one interval apart: not
-// early beyond the grain of the clock, and less than 1 s late.
+// runGaps checks that the starts of one check follow the schedule: start n
+// comes no earlier than n-1 intervals after the first, less 1 s, and each
+// start less than 1 s more than one interval after the one before. The
+// schedule is fixed when a check is handed out, and the start that a line
+// shows is the time that the check began to run, a little later; so one late
+// start makes the gap to the next one shorter, and only the time since the
+// first start holds. The 1 s covers that lag on a loaded machine.
 func runGaps(t *testing.T, key string, runs []runChecked, interval time.Duration) {
 	t.Helper()
 	for i := 1; i < len(runs); i++ {
-		if gap := runs[i].start.Sub(runs[i-1].start); gap < interval-10*time.Millisecond || gap >= interval+time.Second {
-			t.Errorf("%s: start %d came %v after start %d, want %v to %v", key, i+1, gap, i, interval, interval+time.Second)
+		gap := runs[i].start.Sub(runs[i-1].start)
+		if since := runs[i].start.Sub(runs[0].start); since < time.Duration(i)*interval-time.Second || gap >= interval+time.Second {
+			t.Errorf("%s: start %d came %v after start %d and %v after the first, want less than %v after start %d and at least %v after the first",
+				key, i+1, gap, i, since, interval+time.Second, i, time.Duration(i)*interval-time.Second)
 		}
 	}
 }

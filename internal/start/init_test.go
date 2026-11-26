@@ -196,7 +196,10 @@ func iniKeys(d string, under bool) []string {
 // iniRunner is the observer of the ordinary tests. It gives each check the
 // answers of over that its Key.String() names, else those of the fake world.
 type iniRunner struct {
-	over   map[string][]obs.Answer
+	over map[string][]obs.Answer
+	// walks gives the zone and the walk of a check, when set and it gives a
+	// walk.
+	walks  func(k obs.Key) (dnswire.Name, []obs.Answer)
 	during func(calls int) // runs inside each check when set
 	mu     sync.Mutex
 	checks []observe.Check
@@ -221,6 +224,11 @@ func (r *iniRunner) Run(_ context.Context, c observe.Check) (obs.Observation, er
 		zone = zone.Parent()
 	}
 	o := obs.Observation{Key: c.Key, Zone: zone, Answers: answers}
+	if r.walks != nil {
+		if z, walk := r.walks(c.Key); walk != nil {
+			o.Zone, o.Walk = z, walk
+		}
+	}
 	r.mu.Lock()
 	r.seen = append(r.seen, o)
 	r.mu.Unlock()
@@ -1633,6 +1641,89 @@ func TestInitWatchesAnAliasAsItsCNAMEAtTheOtherAskedNames(t *testing.T) {
 			data := s.written(d)["example.com.expect"]
 			iniSame(t, "example.com.expect", data, iniStamp+strings.Join(lines, "\n")+"\n")
 			iniNoFindings(t, data, s.runner.observations())
+		})
+	}
+}
+
+// A name that init asks can lie under a cut that the domain delegates with
+// NS records, as a challenge handed to a DNS provider is. The walk to it
+// passes the cut, so init asks the cut for its NS set and writes that line:
+// the first checks after init give no zone alert.
+func TestInitDeclaresACutOnThePathOfAnAskedName(t *testing.T) {
+	d := "example.com."
+	cut := "_acme-challenge." + d
+	referral := iniRecords(cut, dnswire.TypeNS, "ns.acme.example.")
+	s := iniNew(t, "example.com", iniURL, "yes")
+	s.runner.over = map[string][]obs.Answer{iniKey(d, cut, dnswire.TypeNS): iniBoth(referral)}
+	s.runner.walks = func(k obs.Key) (dnswire.Name, []obs.Answer) {
+		if k.Kind != obs.KindRecords || !k.Name.IsSubdomainOf(iniName(cut)) {
+			return dnswire.Name{}, nil
+		}
+		return iniName(cut), []obs.Answer{iniAt("ns1.example.net.", iniNS1Addr, referral)}
+	}
+	code, out := s.run()
+	if code != 0 {
+		t.Errorf("exit code %d; want 0; output:\n%s", code, out)
+	}
+	data := s.written(d)["example.com.expect"]
+	if !slices.Contains(strings.Split(data, "\n"), cut+" NS ns.acme.example.") {
+		t.Errorf("example.com.expect holds no NS line of %s:\n%s", cut, data)
+	}
+	iniNoFindings(t, data, s.runner.observations())
+	f, err := expect.Parse([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range s.runner.observations() {
+		if slices.ContainsFunc(decide.Findings(f, o), func(x decide.Finding) bool { return x.Rule == decide.RuleZone }) {
+			t.Errorf("check %s right after init gives a zone finding", o.Key)
+		}
+	}
+}
+
+// CutKeys asks the NS set of each cut that the walk to a name of the domain
+// passed, once each and in the order of the walk, unless the snapshot
+// declares the cut or the set was asked already.
+func TestCutKeysAsksEachUndeclaredCutOnAPath(t *testing.T) {
+	d := iniName("example.com.")
+	b, sub := "b.example.com.", "sub.b.example.com."
+	referral := func(cut string) obs.Answer {
+		return iniAt("ns1.example.net.", iniNS1Addr, iniRecords(cut, dnswire.TypeNS, "ns."+cut))
+	}
+	path := []obs.Answer{referral(b), referral(sub)}
+	www := obs.RecordsKey(d, iniName("www."+sub), dnswire.TypeA)
+	answered := iniBoth(iniRecords("www."+sub, dnswire.TypeA, "192.0.2.10"))
+	failed := iniBoth(iniFail(obs.ReasonTimeout))
+	ns := func(cut string) obs.Key { return obs.RecordsKey(d, iniName(cut), dnswire.TypeNS) }
+	for _, c := range []struct {
+		name string
+		seen []obs.Observation
+		want []obs.Key
+	}{
+		{"two cuts on one walk", []obs.Observation{{Key: www, Walk: path, Answers: answered}}, []obs.Key{ns(b), ns(sub)}},
+		{"the walk of a run with no usable answer", []obs.Observation{{Key: www, Walk: path, Answers: failed}}, []obs.Key{ns(b), ns(sub)}},
+		{"a set asked already", []obs.Observation{{Key: www, Walk: path, Answers: answered}, {Key: ns(b), Answers: failed}},
+			[]obs.Key{ns(sub)}},
+		{"a cut that the snapshot declares", []obs.Observation{{Key: www, Walk: path, Answers: answered},
+			{Key: ns(b), Zone: iniName(b), Answers: iniBoth(iniRecords(b, dnswire.TypeNS, "ns."+b))}}, []obs.Key{ns(sub)}},
+		{"a delegation check", []obs.Observation{{Key: obs.DelegationKey(d), Walk: path, Answers: answered}}, nil},
+		// The servers of example.com. serve the subzones too, and answer for
+		// them with authority: the walk ends at example.com.
+		{"a cut below the zone that answered", []obs.Observation{{Key: www, Zone: d, Walk: path, Answers: answered}}, nil},
+		{"a check of another domain", []obs.Observation{{Key: obs.RecordsKey(iniName("example.org."), www.Name, dnswire.TypeA),
+			Walk: path, Answers: answered}}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got, want []string
+			for _, k := range CutKeys(d, c.seen) {
+				got = append(got, k.String())
+			}
+			for _, k := range c.want {
+				want = append(want, k.String())
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("CutKeys gave %q; want %q", got, want)
+			}
 		})
 	}
 }

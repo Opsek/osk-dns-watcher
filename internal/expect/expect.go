@@ -201,6 +201,14 @@ func (f *File) Zone(name dnswire.Name) dnswire.Name {
 	return zone
 }
 
+// Undeclared reports whether cut, a zone cut that a walk to name passed,
+// holds name, lies under the domain and is no zone of the file. Such a cut
+// is on the path to name whichever zone answers in the end, so a file that
+// does not declare it misses who controls name.
+func (f *File) Undeclared(name, cut dnswire.Name) bool {
+	return cut.IsSubdomainOf(f.Domain) && name.IsSubdomainOf(cut) && !f.Zone(cut).Equal(cut)
+}
+
 // SetText is the text of an observed set in the exact form: canonical data,
 // sorted, joined by " | ", each record of another type than t prefixed by
 // "<TYPE> "; "none" for an empty set. Duplicates are dropped, as Match

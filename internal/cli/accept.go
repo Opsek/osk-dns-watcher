@@ -108,10 +108,11 @@ func changeFor(c *config.Config, a alert.Alert) (change, error) {
 		return change{}, fmt.Errorf("accept cannot change the file for %s %s alert: %s", article(a.Rule.String()), a.Rule, hint)
 	}
 	// The alerts of these rules list many names by design, so the servers
-	// cannot disagree about them.
+	// cannot disagree about them. A zone alert lists a line for each cut on
+	// the path.
 	listsNames := a.Rule == decide.RuleCertName || a.Rule == decide.RuleHostnames
 	var text string
-	if !listsNames {
+	if !listsNames && a.Rule != decide.RuleZone {
 		var err error
 		if text, err = seenText(a); err != nil {
 			return change{}, err
@@ -127,9 +128,12 @@ func changeFor(c *config.Config, a alert.Alert) (change, error) {
 		return change{}, err
 	}
 	var ch change
-	if listsNames {
+	switch {
+	case listsNames:
 		ch, err = namesChange(path, data, f, a)
-	} else {
+	case a.Rule == decide.RuleZone:
+		ch, err = cutsChange(path, data, f, a)
+	default:
 		ch, err = editFile(path, data, f, a, text)
 	}
 	if err != nil {
@@ -153,7 +157,7 @@ func article(word string) string {
 func refusal(r decide.Rule) string {
 	switch r {
 	case decide.RuleNameServers, decide.RuleRecordSet, decide.RuleNotCovered, decide.RuleDS, decide.RuleCAA,
-		decide.RuleCertName, decide.RuleHostnames,
+		decide.RuleCertName, decide.RuleHostnames, decide.RuleZone,
 		decide.RuleSPF, decide.RuleDMARC, decide.RuleDKIM, decide.RuleMTASTS:
 		return ""
 	case decide.RuleIssuer:
@@ -162,8 +166,6 @@ func refusal(r decide.Rule) string {
 		return "edit the address line of each nameserver host that differs"
 	case decide.RuleGone:
 		return "nothing to accept: the domain must exist at the parent zone"
-	case decide.RuleZone:
-		return "add or remove the NS pair of the subzone by hand"
 	case decide.RuleInvalidFile:
 		return "fix the file"
 	case decide.RuleCheckFailing:
@@ -299,6 +301,37 @@ func namesChange(path string, data []byte, f *expect.File, a alert.Alert) (chang
 	lines := make([]string, len(names))
 	for i, n := range names {
 		lines[i] = "certname " + n.Lower().String()
+	}
+	ch := appendLine(path, string(data), strings.Join(lines, "\n"))
+	return ch, parses(ch)
+}
+
+// cutsChange appends the NS line of each cut that the zone alert shows on
+// the path, in the order of the path. A line that holds only a zone name
+// says that another zone answered: no line can accept that.
+func cutsChange(path string, data []byte, f *expect.File, a alert.Alert) (change, error) {
+	var cuts []dnswire.Name
+	var lines []string
+	for _, l := range a.Lines {
+		owner, set, ok := strings.Cut(l.Text, " NS ")
+		cut, err := dnswire.ParseName(owner)
+		if !ok || err != nil {
+			return change{}, errors.New("accept cannot change the file for a zone alert: add or remove the NS pair of the subzone by hand")
+		}
+		line := ownerField(cut) + " NS " + set
+		if i := slices.IndexFunc(cuts, cut.Equal); i >= 0 {
+			if lines[i] != line {
+				return change{}, fmt.Errorf("the servers disagree: %s; %s; edit the file by hand", lines[i], line)
+			}
+			continue
+		}
+		if _, found := f.Find(cut, dnswire.TypeNS); found {
+			return change{}, fmt.Errorf("the file has a line for %s NS now", cut.Lower())
+		}
+		cuts, lines = append(cuts, cut), append(lines, line)
+	}
+	if len(lines) == 0 {
+		return change{}, errors.New("no server gave a set for this alert; edit the file by hand")
 	}
 	ch := appendLine(path, string(data), strings.Join(lines, "\n"))
 	return ch, parses(ch)

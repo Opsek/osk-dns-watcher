@@ -71,6 +71,9 @@ func look(ctx context.Context, r Runner, domain dnswire.Name) view {
 	if len(more) > 0 {
 		observations = append(observations, runKeys(ctx, r, more)...)
 	}
+	if cuts := CutKeys(domain, observations); len(cuts) > 0 {
+		observations = append(observations, runKeys(ctx, r, cuts)...)
+	}
 	file, skips := expect.Snapshot(domain, observations)
 	return view{domain: domain, delegation: observations[0], file: file, skips: skips,
 		unreached: expect.Unreached(observations), nsSources: expect.NSSources(domain, observations),
@@ -106,6 +109,45 @@ func NameServerKeys(domain dnswire.Name, observations []obs.Observation) (keys [
 		}
 	}
 	return keys, true
+}
+
+// CutKeys gives the check of the NS set of each zone cut under domain that a
+// walk to a name passed, less those that the observations hold already. The
+// line of that set declares the cut, so the new file gives no zone alert for
+// it; a snapshot declares a cut by that line only. The set comes from the
+// servers of the cut, which the check of the line asks too. A cut below the
+// zone where a walk ended is not on the path, as the zone rule has it.
+func CutKeys(domain dnswire.Name, observations []obs.Observation) []obs.Key {
+	var keys []obs.Key
+	held := func(k obs.Key) bool {
+		return slices.ContainsFunc(keys, func(x obs.Key) bool { return x.String() == k.String() }) ||
+			slices.ContainsFunc(observations, func(o obs.Observation) bool { return o.Key.String() == k.String() })
+	}
+	for _, o := range observations {
+		if o.Key.Kind != obs.KindRecords || !o.Key.Domain.Equal(domain) {
+			continue
+		}
+		for _, a := range o.Walk {
+			for _, r := range recordsOf(a) {
+				cut := r.Name
+				k := obs.RecordsKey(domain, cut, dnswire.TypeNS)
+				onPath := o.Key.Name.IsSubdomainOf(cut) && (o.Zone.LabelCount() == 0 || o.Zone.IsSubdomainOf(cut))
+				if r.Type() == dnswire.TypeNS && cut.IsSubdomainOf(domain) && !cut.Equal(domain) && onPath && !held(k) {
+					keys = append(keys, k)
+				}
+			}
+		}
+	}
+	return keys
+}
+
+// recordsOf gives the records of an answer of records, else none.
+func recordsOf(a obs.Answer) []dnswire.Record {
+	return obs.Match(a.Result,
+		func(r obs.Records) []dnswire.Record { return r.Set },
+		func(obs.NoData) []dnswire.Record { return nil },
+		func(obs.NoName) []dnswire.Record { return nil },
+		func(obs.Failure) []dnswire.Record { return nil })
 }
 
 // WantsPolicy gives the check of the MTA-STS policy file of domain when the

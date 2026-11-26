@@ -1102,6 +1102,83 @@ func TestAcceptAppendsOneCertnameLineForEachUnknownName(t *testing.T) {
 	}
 }
 
+// A zone alert names each cut on the path that the file does not declare by
+// the NS line that a server gave for it. Accept appends those lines, once
+// each, in the order of the path; a cut with two sets, a cut that the file
+// declares now, or a line that names only the zone that answered, is
+// refused and changes nothing.
+func TestAcceptAppendsTheNSLineOfEachCutOfAZoneAlert(t *testing.T) {
+	const b, sub = "b.corp.test. NS ns.b.corp.test.", "sub.b.corp.test. NS ns1.sub.b.corp.test. | ns2.sub.b.corp.test."
+	key := cliRecordsKey("corp.test.", "www.sub.b.corp.test.", dnswire.TypeA)
+	for _, c := range []struct {
+		name  string
+		file  string
+		texts []string // the lines of the alert
+		lines []string // the lines that accept appends; none for a refusal
+		err   string
+	}{
+		{"one cut, two servers", cliCorpFile, []string{b, b}, []string{b}, ""},
+		{"two cuts on one path", cliCorpFile, []string{b, sub, b}, []string{b, sub}, ""},
+		{"two sets for one cut", cliCorpFile, []string{b, "b.corp.test. NS ns.evil.test."}, nil,
+			"the servers disagree: " + b + "; b.corp.test. NS ns.evil.test.; edit the file by hand"},
+		{"a cut that the file declares now", cliCorpFile + "b.corp.test. NS ns.b.corp.test.\n", []string{b, sub}, nil,
+			"the file has a line for b.corp.test. NS now"},
+		{"another zone answered", cliCorpFile, []string{b, "corp.test."}, nil,
+			"accept cannot change the file for a zone alert: add or remove the NS pair of the subzone by hand"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := cliNewWorld(t, false)
+			cliWriteFile(t, w.corp, c.file)
+			var id int64
+			cliStore(t, w.state, func(s *store.Store) {
+				id = cliOpen(t, s, cliT0, cliAlert(decide.RuleZone, decide.SeverityHigh, key, "sub.b.corp.test.", cliT0, c.texts...))[0].ID
+			})
+			idText := strconv.FormatInt(id, 10)
+			if c.err != "" {
+				for _, args := range [][]string{{}, {"--write", cliAnyCode}} {
+					code, out, errOut := cliAccept(w, append(args, idText)...)
+					if want := "osk-dns-watcher: " + c.err + "\n"; code != 1 || out != "" || errOut != want {
+						t.Errorf("accept %q: exit code %d, output %q, errors %q; want 1, nothing and %q", args, code, out, errOut, want)
+					}
+				}
+				if cliRead(t, w.corp) != c.file {
+					t.Error("a refused accept changed the file")
+				}
+				return
+			}
+			newText := strings.Join(c.lines, "\n")
+			n := strings.Count(c.file, "\n") + 1
+			code, out, errOut := cliAccept(w, idText)
+			if code != 0 || errOut != "" {
+				t.Errorf("exit code %d, errors %q; want 0 and none", code, errOut)
+			}
+			want := []string{w.corp + ":" + strconv.Itoa(n)}
+			for _, l := range c.lines {
+				want = append(want, "+ "+l)
+			}
+			cliSame(t, "accept", out, append(want, cliToWrite(w, id, w.corp, "", newText))...)
+			code, _, errOut = cliAccept(w, "--write", cliChangeCode(id, w.corp, "", newText), idText)
+			if code != 0 || errOut != "" {
+				t.Errorf("--write: exit code %d, errors %q; want 0 and none", code, errOut)
+			}
+			got := cliRead(t, w.corp)
+			if want := c.file + newText + "\n"; got != want {
+				t.Errorf("the file after accept --write:\n%s\nwant:\n%s", got, want)
+			}
+			f, err := expect.Parse([]byte(got))
+			if err != nil {
+				t.Fatalf("the file after accept --write is not valid: %v", err)
+			}
+			for _, l := range c.lines {
+				owner, _, _ := strings.Cut(l, " ")
+				if cut := cliName(owner); !f.Zone(cut).Equal(cut) {
+					t.Errorf("the file does not declare the cut %s", owner)
+				}
+			}
+		})
+	}
+}
+
 // The JSON of the change holds the lines joined by LF as the new text, and no
 // old text: the lines are appended.
 func TestAcceptJSONOfCertnameLines(t *testing.T) {

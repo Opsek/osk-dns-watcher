@@ -252,8 +252,8 @@ func dlvSlackText(e alert.Event) string {
 			"If you did not change the nameservers, contact your registrar now. If you did, run osk-dns-watcher accept.", ""},
 		decide.RuleRecordSet: {nt + " changed", nt + " is as expected again",
 			"If you did not make this change, check your DNS provider account now. If you did, run osk-dns-watcher accept.", ""},
-		decide.RuleZone: {nt + " is answered from an unexpected zone", nt + " is answered from the expected zone again",
-			"If you did not create this zone, check the delegations under " + d + " at your DNS provider. If you did, add its NS line by hand.", "the expected zone"},
+		decide.RuleZone: {"the zones on the path to " + nt + " differ from the file", "the zones on the path to " + nt + " match the file again",
+			"If you did not create the zone shown, check the delegations under " + d + " at your DNS provider now. If you did, run osk-dns-watcher accept, or add or remove the NS line by hand. An NS line must match the NS set that its zone serves, and the delegation must give the same set.", "the zones of the file"},
 		decide.RuleNotCovered: {nt + " has no expectation and is not checked", nt + " has an expectation now",
 			"Run osk-dns-watcher accept to add the line for " + nt + ". If it refuses, add the line to the expectations file of " + d + " by hand.", "covered by the expectations"},
 		decide.RuleInvalidFile: {"the expectations file of " + d + " is not valid", "the expectations file of " + d + " is valid again",
@@ -469,11 +469,11 @@ func TestSlackTextForEachKindAndRule(t *testing.T) {
 			append([]string{"expected   10.53.0.81"}, servers...),
 			[]string{"now        10.53.0.81"}},
 		{decide.RuleZone, obs.RecordsKey(dlvName(t, "Corp.Test."), dlvName(t, "Shop.Corp.Test."), dnswire.TypeA), "corp.test.",
-			"`shop.corp.test. A` is answered from an unexpected zone",
-			"`shop.corp.test. A` is answered from the expected zone again",
-			"If you did not create this zone, check the delegations under `corp.test.` at your DNS provider. If you did, add its NS line by hand.",
+			"the zones on the path to `shop.corp.test. A` differ from the file",
+			"the zones on the path to `shop.corp.test. A` match the file again",
+			"If you did not create the zone shown, check the delegations under `corp.test.` at your DNS provider now. If you did, run osk-dns-watcher accept, or add or remove the NS line by hand. An NS line must match the NS set that its zone serves, and the delegation must give the same set.",
 			append([]string{"expected   corp.test."}, servers...),
-			[]string{"now        the expected zone"}},
+			[]string{"now        the zones of the file"}},
 		{decide.RuleNotCovered, obs.RecordsKey(dlvName(t, "corp.test."), dlvName(t, "MAIL.corp.test."), dnswire.TypeTXT), "",
 			"`mail.corp.test. TXT` has no expectation and is not checked",
 			"`mail.corp.test. TXT` has an expectation now",
@@ -702,7 +702,7 @@ func TestSlackTextResolveViewOfEachRule(t *testing.T) {
 		{decide.RuleRecordSet, obs.RecordsKey(dlvName(t, "corp.test."), dlvName(t, "www.corp.test."), dnswire.TypeA), "10.53.0.81",
 			"`www.corp.test. A` is as expected again", []string{"now        10.53.0.81"}},
 		{decide.RuleZone, obs.RecordsKey(dlvName(t, "corp.test."), dlvName(t, "shop.corp.test."), dnswire.TypeA), "corp.test.",
-			"`shop.corp.test. A` is answered from the expected zone again", []string{"now        the expected zone"}},
+			"the zones on the path to `shop.corp.test. A` match the file again", []string{"now        the zones of the file"}},
 		{decide.RuleNotCovered, obs.RecordsKey(dlvName(t, "corp.test."), dlvName(t, "mail.corp.test."), dnswire.TypeTXT), "",
 			"`mail.corp.test. TXT` has an expectation now", []string{"now        covered by the expectations"}},
 		{decide.RuleInvalidFile, obs.Key{Domain: dlvName(t, "corp.test."), Name: dlvName(t, "corp.test.")}, "",
@@ -1330,7 +1330,7 @@ func TestSlackTextOfTheZoneAlertNamesTheRecordType(t *testing.T) {
 			Open: true, Rule: decide.RuleZone, Severity: decide.SeverityHigh, Peak: decide.SeverityHigh, Expected: "corp.test.",
 			Check:  obs.RecordsKey(dlvName(t, "corp.test."), dlvName(t, "shop.corp.test."), typ),
 			Opened: dlvOpened, LastClean: dlvLastClean, Noticed: dlvNoticed}}
-		want := "`shop.corp.test. " + typ.String() + "` is answered from an unexpected zone"
+		want := "the zones on the path to `shop.corp.test. " + typ.String() + "` differ from the file"
 		if got := strings.Split(deliver.SlackText(e), "\n")[0]; !strings.HasSuffix(got, dlvDot+want) {
 			t.Errorf("headline %q, want it to end with %q", got, want)
 		}

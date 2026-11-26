@@ -1174,6 +1174,70 @@ func TestWalkDeadSubzone(t *testing.T) {
 	}
 }
 
+// walkReferrals gives each entry of walk that holds an NS set, as "host
+// address case".
+func walkReferrals(walk []obs.Answer) []string {
+	var out []string
+	for _, e := range walk {
+		if c := walkCase(e.Result); strings.HasPrefix(c, "records ") && strings.Contains(c, " IN NS ") {
+			out = append(out, walkServer(e.Server)+" "+c)
+		}
+	}
+	return out
+}
+
+// TestWalkCachedStartShowsThePath: corp.test. delegates b.corp.test., which
+// delegates sub.b.corp.test. A check that starts at the cut sub.b.corp.test.,
+// which an earlier check cached, logs first every referral of the path to
+// that cut, so the cut b.corp.test. above its start is in its Walk too.
+func TestWalkCachedStartShowsThePath(t *testing.T) {
+	w := walkBase(t)
+	w.serve("10.0.1.1 10.0.1.2", "corp.test.", append(slices.Clone(walkCorpZone),
+		"b.corp.test. 300 NS ns.b.corp.test.", "ns.b.corp.test. 300 A 10.0.3.1")...)
+	w.serve("10.0.3.1", "b.corp.test.", "b.corp.test. 300 NS ns.b.corp.test.", "ns.b.corp.test. 300 A 10.0.3.1",
+		"sub.b.corp.test. 300 NS ns.sub.b.corp.test.", "ns.sub.b.corp.test. 300 A 10.0.3.2")
+	w.serve("10.0.3.2", "sub.b.corp.test.", "sub.b.corp.test. 300 NS ns.sub.b.corp.test.", "ns.sub.b.corp.test. 300 A 10.0.3.2",
+		"www.sub.b.corp.test. 300 A 10.9.0.90", "mail.sub.b.corp.test. 300 A 10.9.0.91")
+	clock := &walkClock{}
+	o := walkObserver(t, w, clock, time.Second)
+	path := walkReferrals(walkRun(t, o, walkRecordsKey(t, "corp.test.", "www.sub.b.corp.test.", dnswire.TypeA), time.Minute).Walk)
+	if len(path) != 4 {
+		t.Fatalf("the first walk holds %q, want the four referrals from the root down", path)
+	}
+	clock.set(30 * time.Second)
+	ob, start := walkStartAt(t, o, w, walkRecordsKey(t, "corp.test.", "mail.sub.b.corp.test.", dnswire.TypeA), time.Minute)
+	if start != "10.0.3.2" {
+		t.Errorf("the second check starts at %s, want the cached server of sub.b.corp.test.", start)
+	}
+	walkWant(t, "referrals of the second walk", walkReferrals(ob.Walk), path)
+
+	// This machine loses its network: the walk still starts at the cut and
+	// shows its path, and each server of the cut fails.
+	o.exchange = func(context.Context, netip.AddrPort, dnswire.Query, bool) (*dnswire.Response, error) {
+		return nil, fmt.Errorf("write: operation not permitted")
+	}
+	clock.set(45 * time.Second)
+	ob = walkRun(t, o, walkRecordsKey(t, "corp.test.", "mail.sub.b.corp.test.", dnswire.TypeA), time.Minute)
+	walkWant(t, "referrals in the outage", walkReferrals(ob.Walk), path)
+	walkWant(t, "answers in the outage", walkAnswers(ob.Answers), []string{"ns.sub.b.corp.test. 10.0.3.2:53 failure network"})
+}
+
+// TestWalkSubzoneWithoutAddress: a server of corp.test. refers the name to
+// a cut whose one host has no address. The walk fails: Zone stays the root
+// and the one answer comes from no server, but Walk holds the referral.
+func TestWalkSubzoneWithoutAddress(t *testing.T) {
+	w := walkBase(t)
+	w.serve("10.0.1.1 10.0.1.2", "corp.test.", append(slices.Clone(walkCorpZone), "sub.corp.test. 300 NS ns.gone.test.")...)
+	ob := walkRun(t, walkObserver(t, w, &walkClock{}, time.Second), walkRecordsKey(t, "corp.test.", "www.sub.corp.test.", dnswire.TypeA), time.Minute)
+	if ob.Zone.LabelCount() != 0 {
+		t.Errorf("Zone = %v, want the root", ob.Zone)
+	}
+	walkWant(t, "answers", walkAnswers(ob.Answers), []string{". - failure walk"})
+	if !slices.ContainsFunc(walkReferrals(ob.Walk), func(r string) bool { return strings.HasSuffix(r, "records sub.corp.test. 300 IN NS ns.gone.test.") }) {
+		t.Errorf("Walk holds no referral into sub.corp.test.: %q", walkAnswers(ob.Walk))
+	}
+}
+
 // TestWalkCacheTTL: a cut expires with the smallest TTL of its NS records and
 // of the addresses used, from the glue or from a sub-walk.
 func TestWalkCacheTTL(t *testing.T) {
@@ -1800,7 +1864,8 @@ func TestWalkNotPermittedReferral(t *testing.T) {
 }
 
 // TestWalkCacheHitShowsReferral: a walk that starts at a cached cut logs
-// first the referral that gave it, with the address that it dropped.
+// first the referrals of the path to it, the last with the address that it
+// dropped.
 func TestWalkCacheHitShowsReferral(t *testing.T) {
 	w := walkBase(t)
 	corp, addrs := []string{"corp.test. 300 NS ns1.corp.test."}, ""
@@ -1816,15 +1881,17 @@ func TestWalkCacheHitShowsReferral(t *testing.T) {
 		t.Fatalf("Walk of the first check: %q", walkAnswers(learned))
 	}
 	// The root's referral, then that of test. and its dropped address.
-	learned = learned[1:3]
+	learned = learned[:3]
 	ob := walkRun(t, o, walkRecordsKey(t, "corp.test.", "mail.corp.test.", dnswire.TypeA), time.Minute)
-	if len(ob.Walk) < 2 {
+	if len(ob.Walk) < 3 {
 		t.Fatalf("Walk of the second check: %q", walkAnswers(ob.Walk))
 	}
-	walkWant(t, "start of the second walk", walkAnswers(ob.Walk[:2]), walkAnswers(learned))
-	if !ob.Walk[0].Sent.Equal(learned[0].Sent) || !ob.Walk[0].Question.Name.Equal(learned[0].Question.Name) {
-		t.Errorf("the referral from the cache was sent at %v for %v, want %v for %v",
-			ob.Walk[0].Sent, ob.Walk[0].Question.Name, learned[0].Sent, learned[0].Question.Name)
+	walkWant(t, "start of the second walk", walkAnswers(ob.Walk[:3]), walkAnswers(learned))
+	for i := range learned {
+		if !ob.Walk[i].Sent.Equal(learned[i].Sent) || !ob.Walk[i].Question.Name.Equal(learned[i].Question.Name) {
+			t.Errorf("entry %d from the cache was sent at %v for %v, want %v for %v",
+				i, ob.Walk[i].Sent, ob.Walk[i].Question.Name, learned[i].Sent, learned[i].Question.Name)
+		}
 	}
 }
 

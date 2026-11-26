@@ -39,6 +39,9 @@ func snapshot(args []string, stdout, stderr io.Writer) int {
 		more = append(more, policy)
 	}
 	observations = append(observations, runChecks(o, more)...)
+	// Each zone cut that a walk passed gets the line of its NS set, so the
+	// file declares it.
+	observations = append(observations, runChecks(o, startpkg.CutKeys(domain, observations))...)
 	f, skips := expect.Snapshot(domain, observations)
 	out := &lines{json: a.json}
 	formatSnapshot(out, domain, f, skips, expect.Unreached(observations))

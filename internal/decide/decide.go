@@ -169,7 +169,10 @@ func severity(r Rule, t dnswire.Type) Severity {
 
 type Seen struct {
 	Answer obs.Answer // the proof as observe gave it, times included
-	Text   string     // SetText of its Set ("none" for no data or no such name); for RuleZone the zone name
+	// SetText of its Set ("none" for no data or no such name). For RuleZone,
+	// a referral into a cut that the file does not declare is the NS line of
+	// that cut, so that accept can add it; any other is the zone name.
+	Text string
 }
 
 type Finding struct {
@@ -321,35 +324,66 @@ func notCovered(o obs.Observation) Finding {
 	return newFinding(RuleNotCovered, o, "", seenIf(o.Answers, anySet, setText(o.Key.Type)))
 }
 
-// zone gives a finding when a name of the domain was served by another zone
-// than the deepest cut that the file declares above it. One child server can
-// refer the walk to a cut that it invents, and the servers it names can then
-// answer with matching data, so this needs no record difference. Outside the
-// domain nothing tells which zone is right.
+// zone gives a finding when the walk to a name of the domain passed a cut
+// that the file does not declare, or when the name was served by another
+// zone than the deepest cut that the file declares above it. One child
+// server can refer the walk to a cut that it invents, and the servers it
+// names can then answer with matching data or refer on to the declared
+// zone, so this needs no record difference. Outside the domain nothing
+// tells which zone is right.
 //
-// In a run with no usable answer, the walk stops where every server failed:
-// at a cut learned earlier, above the expected zone, or at the root, as in an
-// outage of this machine. Such a Zone tells nothing. Only a referral into a
-// zone below the expected one shows a cut that the file does not declare,
-// and servers that answered gave it, so that run still gives the finding.
+// A referral is shown by a server that answered, in this run or in the run
+// that cached the cut, so it counts also when the servers behind it fail.
+// The Zone of a run with no usable answer tells nothing: the walk stops
+// where every server failed, at a cut learned earlier or at the root, as in
+// an outage of this machine. A cut below the Zone of a walk that ended there
+// is not on the path: the servers of the Zone answered for it themselves, as
+// servers that also serve the subzone do.
 func zone(f *expect.File, o obs.Observation) []Finding {
 	if f == nil || !o.Key.Domain.Equal(f.Domain) || !o.Key.Name.IsSubdomainOf(f.Domain) {
 		return nil
 	}
-	want := f.Zone(o.Key.Name)
-	if o.Zone.Equal(want) {
+	name := o.Key.Name
+	onPath := func(set []dnswire.Record) bool {
+		cut, ok := undeclaredCut(f, name, set)
+		return ok && (o.Zone.LabelCount() == 0 || o.Zone.IsSubdomainOf(cut))
+	}
+	seen := seenIf(o.Walk, onPath, func(set []dnswire.Record) string { return cutLine(f, name, set) })
+	want := f.Zone(name)
+	if !Failed(o) && !o.Zone.Equal(want) {
+		text := func([]dnswire.Record) string { return o.Zone.Lower().String() }
+		into := seenIf(o.Walk, ownsNS(o.Zone), text)
+		switch {
+		case len(into) == 0:
+			seen = append(seen, seenIf(o.Answers, anySet, text)...)
+		case !f.Undeclared(name, o.Zone) || !o.Zone.IsSubdomainOf(want):
+			// The referrals into an undeclared Zone below the expected one
+			// are in seen already. One above it answers in place of a
+			// declared zone, which no NS line can accept.
+			seen = append(seen, into...)
+		}
+	}
+	if len(seen) == 0 {
 		return nil
 	}
-	text := func([]dnswire.Record) string { return o.Zone.Lower().String() }
-	seen := seenIf(o.Walk, ownsNS(o.Zone), text)
-	if Failed(o) {
-		if len(seen) == 0 || !o.Zone.IsSubdomainOf(want) {
-			return nil
-		}
-	} else if len(seen) == 0 {
-		seen = seenIf(o.Answers, anySet, text)
-	}
 	return []Finding{newFinding(RuleZone, o, want.Lower().String(), seen)}
+}
+
+// undeclaredCut gives the first cut that set, an entry of the walk to name,
+// refers to and that the file does not declare.
+func undeclaredCut(f *expect.File, name dnswire.Name, set []dnswire.Record) (dnswire.Name, bool) {
+	i := slices.IndexFunc(set, func(r dnswire.Record) bool { return r.Type() == dnswire.TypeNS && f.Undeclared(name, r.Name) })
+	if i < 0 {
+		return dnswire.Name{}, false
+	}
+	return set[i].Name, true
+}
+
+// cutLine gives the NS line of the cut of set that undeclaredCut gives.
+func cutLine(f *expect.File, name dnswire.Name, set []dnswire.Record) string {
+	cut, _ := undeclaredCut(f, name, set)
+	ns := slices.DeleteFunc(slices.Clone(set), func(r dnswire.Record) bool { return r.Type() != dnswire.TypeNS || !r.Name.Equal(cut) })
+	return cut.Lower().String() + " NS " + expect.SetText(dnswire.TypeNS, ns)
 }
 
 // ownsNS accepts a referral into zone.

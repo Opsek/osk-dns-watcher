@@ -74,7 +74,7 @@ func TestSubzoneThatDoesNotAnswerGivesZoneAlert(t *testing.T) {
 	svc.stop(t)
 	text := runHookCount(t, "after the first run", 1)[0].text
 	referred := strings.Contains(text, "ns1.corp.test. ("+n+"11)") || strings.Contains(text, "ns2.corp.test. ("+n+"12)")
-	if !strings.Contains(text, "is answered from an unexpected zone") || !referred {
+	if !strings.Contains(text, "the zones on the path to `www.sub.corp.test. A` differ from the file") || !referred {
 		t.Errorf("the message:\n%s\nwant the zone headline and a server of corp.test. under seen at", text)
 	}
 	runNoSecret(t, state, svc.out.String(), svc.errOut.String())

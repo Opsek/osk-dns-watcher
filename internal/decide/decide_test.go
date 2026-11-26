@@ -465,6 +465,10 @@ func decCut(t *testing.T) (walk []obs.Answer, cut obs.Answer) {
 	}, cut
 }
 
+// decCutLine is the text of the referral of decCut: the NS line of the cut,
+// which accept can add.
+const decCutLine = "www.corp.test. NS ns.evil.test."
+
 func TestZoneInventedCutWhoseAnswersMatch(t *testing.T) {
 	f := decFile(t, "domain Corp.Test.", "corp.test. NS ns1.corp.test. | ns2.corp.test.", "www.corp.test. A 10.53.0.81")
 	key := decRecordsKey(t, "corp.test.", "www.corp.test.", dnswire.TypeA)
@@ -473,7 +477,7 @@ func TestZoneInventedCutWhoseAnswersMatch(t *testing.T) {
 
 	t.Run("the referral into the zone is seen", func(t *testing.T) {
 		o := decObservation(key, decName(t, "WWW.Corp.Test."), walk, evil)
-		decCheck(t, Findings(f, o), key, decWant{RuleZone, SeverityHigh, "corp.test.", []Seen{{cut, "www.corp.test."}}})
+		decCheck(t, Findings(f, o), key, decWant{RuleZone, SeverityHigh, "corp.test.", []Seen{{cut, decCutLine}}})
 	})
 	t.Run("every referral into the zone, in walk order", func(t *testing.T) {
 		failed := decAnswer(t, "ns2.corp.test.", decNS2, decFailure(obs.ReasonTimeout))
@@ -482,7 +486,7 @@ func TestZoneInventedCutWhoseAnswersMatch(t *testing.T) {
 		address := decAnswer(t, "ns.evil.test.", "10.53.0.66:53", decSet(t, "www.corp.test.", dnswire.TypeA, "10.53.0.66"))
 		o := decObservation(key, decName(t, "www.corp.test."), append(slices.Clone(walk), failed, cut2, address), evil)
 		decCheck(t, Findings(f, o), key, decWant{RuleZone, SeverityHigh, "corp.test.",
-			[]Seen{{cut, "www.corp.test."}, {cut2, "www.corp.test."}}})
+			[]Seen{{cut, decCutLine}, {cut2, decCutLine}}})
 	})
 	t.Run("with no referral into the zone the answers are seen", func(t *testing.T) {
 		failed := decAnswer(t, "ns.evil.test.", "10.53.0.67:53", decFailure(obs.ReasonNetwork))
@@ -500,7 +504,7 @@ func TestZoneThenRecordSet(t *testing.T) {
 	evil := decAnswer(t, "ns.evil.test.", "10.53.0.66:53", decSet(t, "www.corp.test.", dnswire.TypeA, "10.53.0.66"))
 	o := decObservation(key, decName(t, "www.corp.test."), walk, evil)
 	decCheck(t, Findings(f, o), key,
-		decWant{RuleZone, SeverityHigh, "corp.test.", []Seen{{cut, "www.corp.test."}}},
+		decWant{RuleZone, SeverityHigh, "corp.test.", []Seen{{cut, decCutLine}}},
 		decWant{RuleRecordSet, SeverityHigh, "10.53.0.81", []Seen{{evil, "10.53.0.66"}}})
 }
 
@@ -513,7 +517,7 @@ func TestZoneAndNotCoveredForNameWithoutLine(t *testing.T) {
 	evil := decAnswer(t, "ns.evil.test.", "10.53.0.66:53", decSet(t, "www.corp.test.", dnswire.TypeA, "10.53.0.66"))
 	decCheck(t, Findings(f, decObservation(key, decName(t, "www.corp.test."), walk, evil)), key,
 		decWant{RuleNotCovered, SeverityMedium, "", []Seen{{evil, "10.53.0.66"}}},
-		decWant{RuleZone, SeverityHigh, "corp.test.", []Seen{{cut, "www.corp.test."}}})
+		decWant{RuleZone, SeverityHigh, "corp.test.", []Seen{{cut, decCutLine}}})
 }
 
 func TestZoneDeclaredByNSLines(t *testing.T) {
@@ -623,7 +627,7 @@ func TestZoneRuleOfARunWithNoUsableAnswer(t *testing.T) {
 	zoneOf := func(seen ...obs.Answer) []decWant {
 		var s []Seen
 		for _, a := range seen {
-			s = append(s, Seen{a, "www.corp.test."})
+			s = append(s, Seen{a, decCutLine})
 		}
 		return []decWant{{RuleZone, SeverityHigh, "corp.test.", s}}
 	}
@@ -652,6 +656,9 @@ func TestZoneRuleOfARunWithNoUsableAnswer(t *testing.T) {
 			decObservation(key, www, liveWalk, evil("192.0.2.66:53", decFailure(obs.ReasonNotPermitted))), zoneOf(live)},
 		{"a referral of this run, its host has no address", key,
 			decObservation(key, www, liveWalk, evil("", decFailure(obs.ReasonWalk))), zoneOf(live)},
+		// The shape that observe gives (TestWalkSubzoneWithoutAddress).
+		{"a referral of this run whose hosts have no address: the walk fails", key,
+			decObservation(key, dnswire.Name{}, liveWalk, decFailedWalk()), zoneOf(live)},
 		{"a referral learned in an earlier run, its servers fail", key,
 			decObservation(key, www, walk, evil("10.53.0.66:53", decFailure(obs.ReasonTimeout)),
 				evil("10.53.0.67:53", decFailure(obs.ReasonNetwork))), zoneOf(cached)},
@@ -663,6 +670,52 @@ func TestZoneRuleOfARunWithNoUsableAnswer(t *testing.T) {
 				decAnswer(t, "ns.lab.corp.test.", "10.53.0.70:53", decFailure(obs.ReasonTimeout))), nil},
 	} {
 		t.Run(c.name, func(t *testing.T) { decCheck(t, Findings(f, c.o), c.key, c.want...) })
+	}
+}
+
+// The file declares subzones two levels down, and the walk of a run with no
+// usable answer ends above one, between the domain and that subzone. A
+// referral into a cut that the file does not declare, or that an NS none
+// line denies, shows that cut there too. A referral into a zone that the
+// file declares, or into a zone outside the domain, shows none.
+func TestZoneRuleOfARunWithNoUsableAnswerAboveADeclaredSubzone(t *testing.T) {
+	f := decFile(t, "domain corp.test.", "a.corp.test. NS ns.a.corp.test.", "sub.a.corp.test. NS ns.sub.a.corp.test.",
+		"sub.b.corp.test. NS ns.sub.b.corp.test.", "c.corp.test. NS none", "sub.c.corp.test. NS ns.sub.c.corp.test.",
+		"www.sub.a.corp.test. A 10.53.0.81", "www.sub.b.corp.test. A 10.53.0.82", "www.sub.c.corp.test. A 10.53.0.83")
+	key := func(cut string) obs.Key { return decRecordsKey(t, "corp.test.", "www.sub."+cut, dnswire.TypeA) }
+	walk, _ := decCut(t)
+	referral := func(cut string) obs.Answer {
+		return decAnswer(t, "ns1.corp.test.", decNS1, decSet(t, cut, dnswire.TypeNS, "ns."+cut))
+	}
+	down := func(r obs.Answer) []obs.Answer { return append(slices.Clone(walk[:2]), r) }
+	// ending is a run whose walk ends at cut, whose servers all fail.
+	ending := func(cut string, steps []obs.Answer) obs.Observation {
+		return decObservation(key(cut), decName(t, cut), steps,
+			decAnswer(t, "ns."+cut, "10.53.0.68:53", decFailure(obs.ReasonTimeout)),
+			decAnswer(t, "ns."+cut, "[fd53::68]:53", decFailure(obs.ReasonNetwork)))
+	}
+	zoneOf := func(cut string, seen obs.Answer) []decWant {
+		return []decWant{{RuleZone, SeverityHigh, "sub." + cut, []Seen{{seen, cut + " NS ns." + cut}}}}
+	}
+	live, denied := referral("b.corp.test."), referral("c.corp.test.")
+	cached := live
+	cached.Sent = time.Time{}
+	cached.Received = decT0.Add(-time.Hour)
+
+	for _, c := range []struct {
+		name string
+		o    obs.Observation
+		want []decWant
+	}{
+		{"an undeclared cut, a referral of this run", ending("b.corp.test.", down(live)), zoneOf("b.corp.test.", live)},
+		{"an undeclared cut, learned in an earlier run", ending("b.corp.test.", []obs.Answer{cached}), zoneOf("b.corp.test.", cached)},
+		{"an undeclared cut, but no referral into it", ending("b.corp.test.", walk[:2]), nil},
+		{"a cut that an NS none line denies", ending("c.corp.test.", down(denied)), zoneOf("c.corp.test.", denied)},
+		{"a declared zone", ending("a.corp.test.", down(referral("a.corp.test."))), nil},
+		{"the root answers and the servers of the parent zone fail", decObservation(key("b.corp.test."), decName(t, "test."),
+			walk[:1], decAnswer(t, "ns.test.", "10.53.0.3:53", decFailure(obs.ReasonTimeout))), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) { decCheck(t, Findings(f, c.o), c.o.Key, c.want...) })
 	}
 }
 
@@ -700,6 +753,143 @@ func TestDecideZoneAlertOfASubzoneThatFails(t *testing.T) {
 	fromCut := decObservation(d.key, www, walk, d.failed("ns.evil.test.", "10.53.0.66:53", obs.ReasonTimeout))
 	decSameChanges(t, d.decide([]Finding{opened}, fromCut), nil)
 	decSameChanges(t, d.decide([]Finding{opened}, decOutage(t, d.key)), nil)
+}
+
+// The same for a cut between the domain and a subzone that the file
+// declares.
+func TestDecideZoneAlertOfACutAboveADeclaredSubzone(t *testing.T) {
+	d := decDecide{t: t, f: decFile(t, "domain corp.test.", "sub.b.corp.test. NS ns.sub.b.corp.test.", "www.sub.b.corp.test. A 10.53.0.82"),
+		key: decRecordsKey(t, "corp.test.", "www.sub.b.corp.test.", dnswire.TypeA), now: decT0.Add(time.Minute)}
+	b := decName(t, "b.corp.test.")
+	walk, _ := decCut(t)
+	live := decAnswer(t, "ns1.corp.test.", decNS1, decSet(t, "b.corp.test.", dnswire.TypeNS, "ns.b.corp.test."))
+	cached := live
+	cached.Sent = time.Time{}
+	cached.Received = decT0.Add(-time.Hour)
+	first := decObservation(d.key, b, append(slices.Clone(walk[:2]), live), d.failed("ns.b.corp.test.", "10.53.0.68:53", obs.ReasonTimeout))
+	opened := d.one(d.f, first)
+	if opened.Rule != RuleZone {
+		t.Fatalf("want a zone finding:%s", decShow([]Finding{opened}))
+	}
+	decSameChanges(t, d.decide(nil, first), []Change{d.change(OpOpen, opened)})
+	fromCut := decObservation(d.key, b, []obs.Answer{cached}, d.failed("ns.b.corp.test.", "10.53.0.68:53", obs.ReasonTimeout))
+	decSameChanges(t, d.decide([]Finding{opened}, fromCut), nil)
+	decSameChanges(t, d.decide([]Finding{opened}, decOutage(t, d.key)), nil)
+}
+
+// decPath is the walk of www.sub.b.corp.test. from the root, in which
+// corp.test. delegates b.corp.test. and b.corp.test. delegates
+// sub.b.corp.test. With cached, the referrals are those of an earlier run,
+// which a walk that starts at the cached cut sub.b.corp.test. logs first
+// (TestWalkCachedStartShowsThePath).
+func decPath(t *testing.T, cached bool) []obs.Answer {
+	walk, _ := decCut(t)
+	path := append(slices.Clone(walk[:2]),
+		decAnswer(t, "ns1.corp.test.", decNS1, decSet(t, "b.corp.test.", dnswire.TypeNS, "ns.b.corp.test.")),
+		decAnswer(t, "ns.b.corp.test.", "10.53.0.68:53", decSet(t, "sub.b.corp.test.", dnswire.TypeNS, "ns.sub.b.corp.test.")))
+	if cached {
+		for i := range path {
+			path[i].Sent = time.Time{}
+			path[i].Received = decT0.Add(-30 * time.Second)
+		}
+	}
+	return path
+}
+
+// The walk passes a cut that the file does not declare, and the servers of
+// the declared subzone below it answer as the file says. The referral into
+// that cut gives the zone finding, in a walk of this run or in one that
+// starts at the cached subzone, until the file declares the cut.
+func TestZoneRuleOfAPathThroughAnUndeclaredCut(t *testing.T) {
+	key := decRecordsKey(t, "corp.test.", "www.sub.b.corp.test.", dnswire.TypeA)
+	b, sub, www := "b.corp.test. NS ns.b.corp.test.", "sub.b.corp.test. NS ns.sub.b.corp.test.", "www.sub.b.corp.test. A 10.53.0.82"
+	f := decFile(t, "domain corp.test.", sub, www)
+	answer := decAnswer(t, "ns.sub.b.corp.test.", "10.53.0.69:53", decSet(t, "www.sub.b.corp.test.", dnswire.TypeA, "10.53.0.82"))
+	subZone := decName(t, "sub.b.corp.test.")
+	live, cached := decPath(t, false), decPath(t, true)
+	for _, c := range []struct {
+		name string
+		f    *expect.File
+		o    obs.Observation
+		want []decWant
+	}{
+		{"a walk of this run", f, decObservation(key, subZone, live, answer),
+			[]decWant{{RuleZone, SeverityHigh, "sub.b.corp.test.", []Seen{{live[2], b}}}}},
+		{"a walk from the cached subzone", f, decObservation(key, subZone, cached, answer),
+			[]decWant{{RuleZone, SeverityHigh, "sub.b.corp.test.", []Seen{{cached[2], b}}}}},
+		{"two undeclared cuts", decFile(t, "domain corp.test.", www), decObservation(key, subZone, live, answer),
+			[]decWant{{RuleZone, SeverityHigh, "corp.test.", []Seen{{live[2], b}, {live[3], sub}}}}},
+		{"the file declares the cut", decFile(t, "domain corp.test.", b, sub, www), decObservation(key, subZone, live, answer), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) { decCheck(t, Findings(c.f, c.o), key, c.want...) })
+	}
+}
+
+// A declared zone answers for a name under a deeper subzone that the file
+// declares, as when that delegation is gone: the referral into the zone that
+// answered is seen with its name. A cut on the same path that the file does
+// not declare is seen too, with its NS line.
+func TestZoneRuleOfADeclaredZoneThatAnswersAboveTheExpectedOne(t *testing.T) {
+	walk, _ := decCut(t)
+	answer := func(name string) obs.Answer {
+		return decAnswer(t, "ns1.corp.test.", decNS1, decSet(t, name, dnswire.TypeA, "10.53.0.82"))
+	}
+	t.Run("the domain answers", func(t *testing.T) {
+		f := decFile(t, "domain corp.test.", "sub.corp.test. NS ns.sub.corp.test.", "www.sub.corp.test. A 10.53.0.82")
+		key := decRecordsKey(t, "corp.test.", "www.sub.corp.test.", dnswire.TypeA)
+		o := decObservation(key, decName(t, "corp.test."), walk[:2], answer("www.sub.corp.test."))
+		decCheck(t, Findings(f, o), key, decWant{RuleZone, SeverityHigh, "sub.corp.test.", []Seen{{walk[1], "corp.test."}}})
+	})
+	t.Run("a declared subzone answers below an undeclared cut", func(t *testing.T) {
+		f := decFile(t, "domain corp.test.", "sub.b.corp.test. NS ns.sub.b.corp.test.", "x.sub.b.corp.test. NS ns.x.sub.b.corp.test.",
+			"www.x.sub.b.corp.test. A 10.53.0.82")
+		key := decRecordsKey(t, "corp.test.", "www.x.sub.b.corp.test.", dnswire.TypeA)
+		path := decPath(t, false)
+		o := decObservation(key, decName(t, "sub.b.corp.test."), path, answer("www.x.sub.b.corp.test."))
+		decCheck(t, Findings(f, o), key, decWant{RuleZone, SeverityHigh, "x.sub.b.corp.test.",
+			[]Seen{{path[2], "b.corp.test. NS ns.b.corp.test."}, {path[3], "sub.b.corp.test."}}})
+	})
+}
+
+// An alert for a cut on the path stays as it is while runs start at the
+// cached subzone and while this machine has no network, whichever cut the
+// walk then stops at. It ends when a walk no longer passes the cut, or when
+// the file declares it.
+func TestDecideZoneAlertOfACutOnThePath(t *testing.T) {
+	sub, www := "sub.b.corp.test. NS ns.sub.b.corp.test.", "www.sub.b.corp.test. A 10.53.0.82"
+	d := decDecide{t: t, f: decFile(t, "domain corp.test.", sub, www),
+		key: decRecordsKey(t, "corp.test.", "www.sub.b.corp.test.", dnswire.TypeA), now: decT0.Add(time.Minute)}
+	subZone := decName(t, "sub.b.corp.test.")
+	answer := decAnswer(t, "ns.sub.b.corp.test.", "10.53.0.69:53", decSet(t, "www.sub.b.corp.test.", dnswire.TypeA, "10.53.0.82"))
+	through := decObservation(d.key, subZone, decPath(t, false), answer)
+	opened := d.one(d.f, through)
+	decSameChanges(t, d.decide(nil, through), []Change{d.change(OpOpen, opened)})
+
+	cached := decPath(t, true)
+	for _, c := range []struct {
+		name string
+		o    obs.Observation
+	}{
+		{"a run from the cached subzone", decObservation(d.key, subZone, cached, answer)},
+		{"an outage at the root", decOutage(t, d.key)},
+		{"an outage at the cached subzone", decObservation(d.key, subZone, cached,
+			d.failed("ns.sub.b.corp.test.", "10.53.0.69:53", obs.ReasonNetwork))},
+		{"an outage at the cached cut", decObservation(d.key, decName(t, "b.corp.test."), cached[:3],
+			d.failed("ns.b.corp.test.", "10.53.0.68:53", obs.ReasonNetwork))},
+	} {
+		t.Run(c.name, func(t *testing.T) { decSameChanges(t, d.decide([]Finding{opened}, c.o), nil) })
+	}
+
+	t.Run("the cut is gone", func(t *testing.T) {
+		direct := append(slices.Clone(cached[:2]),
+			decAnswer(t, "ns1.corp.test.", decNS1, decSet(t, "sub.b.corp.test.", dnswire.TypeNS, "ns.sub.b.corp.test.")))
+		decSameChanges(t, d.decide([]Finding{opened}, decObservation(d.key, subZone, direct, answer)), []Change{d.change(OpResolve, opened)})
+	})
+	t.Run("the file declares the cut", func(t *testing.T) {
+		declared := d
+		declared.f = decFile(t, "domain corp.test.", "b.corp.test. NS ns.b.corp.test.", sub, www)
+		decSameChanges(t, declared.decide([]Finding{opened}, through), []Change{d.change(OpResolve, opened)})
+	})
 }
 
 func TestZoneDomainDirectlyUnderRoot(t *testing.T) {

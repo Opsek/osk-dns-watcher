@@ -183,10 +183,10 @@ var wordings = map[decide.Rule]wording{
 		action:   "If you did not make this change, restore it: senders use MTA-STS to refuse mail servers that are not yours. If you did, run osk-dns-watcher accept.",
 	},
 	decide.RuleZone: {
-		phrase:   "{NT} is answered from an unexpected zone",
-		resolved: "{NT} is answered from the expected zone again",
-		action:   "If you did not create this zone, check the delegations under {D} at your DNS provider. If you did, add its NS line by hand.",
-		now:      "the expected zone",
+		phrase:   "the zones on the path to {NT} differ from the file",
+		resolved: "the zones on the path to {NT} match the file again",
+		action:   "If you did not create the zone shown, check the delegations under {D} at your DNS provider now. If you did, run osk-dns-watcher accept, or add or remove the NS line by hand. An NS line must match the NS set that its zone serves, and the delegation must give the same set.",
+		now:      "the zones of the file",
 	},
 	decide.RuleNotCovered: {
 		phrase:   "{NT} has no expectation and is not checked",

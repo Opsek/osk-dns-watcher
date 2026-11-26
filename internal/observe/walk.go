@@ -24,6 +24,9 @@ const (
 	// One entry names the hosts of a referral that had more addresses than
 	// the walk keeps; its text stops at this length.
 	maxNote = 1024
+	// The longest proof of a cached cut: that of the deepest cut that one
+	// walk from the root can reach, a referral and a note for each cut.
+	maxProof = 2 * maxReferrals
 	// A check has three counts of queries, and none borrows from another, so
 	// that what servers do in one part cannot starve another part.
 	descentQueries = 32  // the walk's own questions toward the name of the check
@@ -44,7 +47,10 @@ type zoneServers struct {
 	// learned is when the oldest cut that the list rests on was learned: a
 	// list found through cached cuts is as old as they are.
 	learned time.Time
-	proof   []obs.Answer // the referral and the addresses it dropped, for a walk that starts here
+	// proof is each referral from the root down to this cut, with the
+	// addresses it dropped, for a walk that starts here: so every run shows
+	// each cut on the path to its name, also the cuts above its start.
+	proof []obs.Answer
 }
 
 // delegation is a referral that the walk follows.
@@ -195,8 +201,10 @@ func (f *finder) follow(z zoneServers, d delegation) (next *zoneServers, askable
 	askable = slices.ContainsFunc(found.servers, func(s obs.Server) bool {
 		return s.Addr.IsValid() && permitted(s.Addr.Addr(), f.o.cfg.ExtraRanges)
 	})
-	// After the deadline, a host may lack an address because its look-up was cut.
-	if askable && !f.incomplete && f.ctx.Err() == nil {
+	// After the deadline, a host may lack an address because its look-up was
+	// cut. A longer proof than maxProof is not kept: a hostile tree could
+	// repeat it across the whole cache.
+	if askable && !f.incomplete && f.ctx.Err() == nil && len(found.proof) <= maxProof {
 		f.o.cache.put(found, d.entry.Received, ttl)
 		f.shown[d.name.Key()] = true
 	}
@@ -213,7 +221,7 @@ func (f *finder) servers(z zoneServers, d delegation) (next zoneServers, ttl uin
 			pending++
 		}
 	}
-	next = zoneServers{name: d.name, learned: z.learned, proof: []obs.Answer{d.entry}}
+	next = zoneServers{name: d.name, learned: z.learned, proof: append(slices.Clone(z.proof), d.entry)}
 	ttl = d.ttl
 	var lost []string // hosts that had more addresses than the walk keeps
 	for _, host := range hosts {
@@ -237,8 +245,9 @@ func (f *finder) servers(z zoneServers, d delegation) (next zoneServers, ttl uin
 			next.servers = append(next.servers, obs.Server{Name: host, Addr: netip.AddrPortFrom(a, 53)})
 		}
 	}
-	// One entry tells it for the whole referral, so the proof of a cut is
-	// at most two entries. Without a step for it, the cut is not cached.
+	// One entry tells it for the whole referral, so the proof of a cut has
+	// at most two entries for each cut of its path. Without a step for it,
+	// the cut is not cached.
 	if len(lost) > 0 && f.step(1) {
 		detail := fmt.Sprintf("kept the first %d addresses of each host: %s", maxAddrs, strings.Join(lost, ", "))
 		e := obs.Answer{

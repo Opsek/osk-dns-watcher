@@ -43,6 +43,7 @@ func Snapshot(domain dnswire.Name, observations []obs.Observation) (*File, []Ski
 	file.Policy, policySkips = snapshotPolicy(domain, groups, mine)
 	skips = append(skips, policySkips...)
 	skips = append(skips, dropForeignZones(file, observations)...)
+	skips = append(skips, dropDelegatedChallenges(file)...)
 	skips = append(skips, dropDifferentGlue(file, mine)...)
 	slices.SortFunc(file.Expectations, compareExpectations)
 	slices.SortFunc(skips, func(a, b Skip) int {
@@ -279,9 +280,9 @@ func (g *setGroup) agreedLine() (Expectation, []obs.Server, string) {
 	if len(sets[0]) == 0 {
 		return Expectation{Name: g.name, Type: g.t, Form: FormNone}, left, ""
 	}
-	// The token of a TXT record changes with each request; an alias that
-	// delegates the challenge does not, so its line can be watched.
-	if IsChallengeName(g.name) && g.t != dnswire.TypeCNAME {
+	// The token of a TXT record changes with each request; an alias or a cut
+	// that delegates the challenge does not, so its line can be watched.
+	if IsChallengeName(g.name) && g.t != dnswire.TypeCNAME && g.t != dnswire.TypeNS {
 		return Expectation{}, nil, "a certificate-challenge record is there now; write none once it is gone, or no line if you use DNS challenges"
 	}
 	data := canonicalData(recordData(sets[0]))
@@ -474,9 +475,9 @@ func serverText(s obs.Server) string {
 // every check against the same file, so that the order of the observations
 // does not change which lines go. A run with no usable answer found no
 // zone: when every server fails, the walk stops where it stands, at a cut
-// learned earlier or at the root. It says nothing about a cut, and the zone
-// rule skips it too; the line of its set may rest on other answers, such as
-// the parent's.
+// learned earlier or at the root. The line of its set may rest on other
+// answers, such as the parent's. A cut that a walk passed is declared by the
+// line of its own NS set, which the snapshot makes like any other.
 func dropForeignZones(file *File, observations []obs.Observation) []Skip {
 	var skips []Skip
 	for {
@@ -501,6 +502,25 @@ func dropForeignZones(file *File, observations []obs.Observation) []Skip {
 		})
 		skips = append(skips, foreign...)
 	}
+}
+
+// dropDelegatedChallenges removes the line of each challenge name in a
+// challenge zone that the file declares under the domain, but the NS line of
+// that zone: whoever runs the zone writes a new token there for each
+// certificate, so such a line would report each renewal. The NS line watches
+// who runs it. A challenge name in any other subzone keeps its line.
+func dropDelegatedChallenges(file *File) []Skip {
+	var skips []Skip
+	file.Expectations = slices.DeleteFunc(file.Expectations, func(e Expectation) bool {
+		zone := file.Zone(e.Name)
+		if !IsChallengeName(e.Name) || zone.Equal(file.Domain) || !IsChallengeName(zone) || e.Type == dnswire.TypeNS && e.Name.Equal(zone) {
+			return false
+		}
+		why := "lies in the zone " + zone.Lower().String() + ", which gets a new challenge record for each certificate; its NS line watches who serves it"
+		skips = append(skips, Skip{Name: e.Name, Type: e.Type, Why: why})
+		return true
+	})
+	return skips
 }
 
 func sameSet(name dnswire.Name, t dnswire.Type) func(Skip) bool {

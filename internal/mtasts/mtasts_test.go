@@ -717,15 +717,17 @@ func TestFetchTimeout(t *testing.T) {
 		{"no answer", srv.URL + "/.well-known/mta-sts.txt", srv.pool()},
 		{"a body that stops", srv.URL + "/stall", srv.pool()},
 	} {
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		start := time.Now()
 		a := fetch(ctx, k, mtsLoopback, c.pool, (&mtsTo{to: c.url}).url, clock.now)
 		took := time.Since(start)
 		cancel()
 		mtsWantFailure(t, c.name, a, obs.ReasonTimeout, "timeout")
 		mtsWantProof(t, c.name, a, k, nil, time.Time{})
-		if took > 3*time.Second {
-			t.Errorf("%s: the fetch took %v after a deadline of 300ms", c.name, took)
+		// The limit stays below the 5 s of the TLS handshake and the 30 s of
+		// the request, which end the fetch too when the context is ignored.
+		if took > 4*time.Second {
+			t.Errorf("%s: the fetch took %v after a deadline of 200ms", c.name, took)
 		}
 	}
 }

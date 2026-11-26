@@ -2117,23 +2117,37 @@ func TestRunDeadDomainDoesNotStarveAnother(t *testing.T) {
 	s := transportStart(t, svcWorld(nil, nil))
 	t.Setenv("OSK_SLACK_URL", runDeadURL)
 	state := filepath.Join(t.TempDir(), "state")
-	begin := time.Now()
 	svc := runStart(t, runConfig(t, runLocalCfg(s, state, runIntervals("5s", "5s", "5s", "5s"),
 		runCfgDomain{Name: "dead.test.", Expect: svcDeadFile(t, "dead.test.", 42)},
 		runCfgDomain{Name: "corp.test.", Expect: expFile(t, svcNSFile)}))...)
+	// The time that the service takes to start is no part of what is
+	// measured: the window opens at the first start of a check of corp.test.,
+	// and the starts of every check are compared with the first start of any.
+	line, _ := svc.wait(t, "a check of corp.test.", 0, time.Now().Add(30*time.Second), runRunOf("records corp.test. corp.test. NS"))
+	c, _, _ := runParse(line.text)
+	begin := c.start
 	time.Sleep(time.Until(begin.Add(17 * time.Second)))
 	end := time.Now()
 	lines := svc.stop(t)
 	runs := runRuns(t, lines)
+	first := end
+	for _, rs := range runs {
+		if rs[0].start.Before(first) {
+			first = rs[0].start
+		}
+	}
 	for _, k := range []string{runSerialKey, runDelegationKey, runDSKey, "records corp.test. corp.test. NS"} {
 		rs := runs[k]
 		if len(rs) < 2 {
 			t.Errorf("%s started %d times in 17 s, want a start about every 5 s", k, len(rs))
 			continue
 		}
-		if rs[0].start.After(begin.Add(time.Second)) || rs[len(rs)-1].start.Before(end.Add(-10*time.Second)) {
-			t.Errorf("%s started first at %s and last at %s; want a first start within 1 s of %s and a start in the last 10 s before %s",
-				k, rs[0].start, rs[len(rs)-1].start, begin.UTC(), end.UTC())
+		// A dead check holds its place for several seconds, so a domain that it
+		// starves starts that long after the first check; 2 s leaves room for a
+		// loaded machine and stays below it.
+		if rs[0].start.After(first.Add(2*time.Second)) || rs[len(rs)-1].start.Before(end.Add(-10*time.Second)) {
+			t.Errorf("%s started first at %s and last at %s; want a first start within 2 s of the first start of any check, %s, and a start in the last 10 s before %s",
+				k, rs[0].start, rs[len(rs)-1].start, first.UTC(), end.UTC())
 		}
 		for i := 1; i < len(rs); i++ {
 			if gap := rs[i].start.Sub(rs[i-1].start); gap >= 10*time.Second {

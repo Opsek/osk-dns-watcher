@@ -306,12 +306,15 @@ func TestGetTimesOutWithContext(t *testing.T) {
 		{"no TLS handshake", "https://" + silent.Addr().String() + "/hclsecret", httpclient.New([]string{silent.Addr().String()}, pool)},
 		{"no answer to the request", srv.URL + "/hclsecret", httpclient.New([]string{host}, pool)},
 	} {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		// The limit stays below the 5 s of the TLS handshake and the 30 s of
+		// Get, which end the call too when the context is ignored. A short
+		// deadline leaves most of it as room for a loaded machine.
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		start := time.Now()
 		_, err := c.client.Get(ctx, c.url, 100)
 		cancel()
 		if took := time.Since(start); !errors.Is(err, httpclient.ErrTimeout) || took > 4*time.Second {
-			t.Errorf("%s: error %v after %v, want ErrTimeout after about 1s", c.name, err, took)
+			t.Errorf("%s: error %v after %v, want ErrTimeout after about 200ms", c.name, err, took)
 		}
 		hclNoSecret(t, err, "hclsecret")
 	}

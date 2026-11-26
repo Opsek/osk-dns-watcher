@@ -5,13 +5,18 @@
 
 ARG GO_IMAGE=golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
 
-# The Go tools are built with the same Go toolchain as osk-dns-watcher.
-FROM ${GO_IMAGE} AS tools
-ENV CGO_ENABLED=0
+# The Go tools are built with the same Go toolchain as osk-dns-watcher. They
+# use no cgo, so the platform of the build compiles them for the target
+# platform; under emulation, the compile takes many times as long.
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS tools
+ARG TARGETARCH
+ENV CGO_ENABLED=0 GOARCH=$TARGETARCH
+# go install puts a command built for another platform in /go/bin/linux_<arch>/.
 RUN go install github.com/kisielk/errcheck@v1.30.0 \
  && go install honnef.co/go/tools/cmd/staticcheck@v0.8.2 \
  && go install github.com/nishanths/exhaustive/cmd/exhaustive@v0.17.1 \
- && go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+ && go install golang.org/x/vuln/cmd/govulncheck@v1.10.0 \
+ && if [ -d /go/bin/linux_$TARGETARCH ]; then mv /go/bin/linux_$TARGETARCH/* /go/bin/ && rmdir /go/bin/linux_$TARGETARCH; fi
 # The go command checks every module against sum.golang.org. This also pins each
 # tool's own module to the sum written here, so a replaced release is refused.
 RUN for pair in \

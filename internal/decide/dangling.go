@@ -14,7 +14,7 @@ type Ref struct {
 	Rule Rule   // RuleAliasTarget, RuleNameServerHost or RuleMailTarget
 	Text string // "<owner> <TYPE> <target>"; for an SPF include "<owner> TXT include:<target>"
 
-	Challenge bool // the owner is a challenge name: a delegated challenge
+	Challenge bool // a CNAME of a challenge name: a delegated challenge
 }
 
 // Target is a name that lines of the file point at, and the lines that do.
@@ -53,7 +53,7 @@ func Targets(f *expect.File) []Target {
 		}
 		owner := e.Name.Lower().String()
 		line := func(r Rule, target dnswire.Name) Ref {
-			return Ref{r, owner + " " + e.Type.String() + " " + target.Lower().String(), expect.IsChallengeName(e.Name)}
+			return Ref{r, owner + " " + e.Type.String() + " " + target.Lower().String(), e.Type == dnswire.TypeCNAME && expect.IsChallengeName(e.Name)}
 		}
 		for _, alt := range e.Sets {
 			for _, d := range alt {
@@ -76,7 +76,7 @@ func Targets(f *expect.File) []Target {
 				if hasRedirect && i == len(names)-1 {
 					term = "redirect="
 				}
-				add(n, Ref{RuleMailTarget, owner + " TXT " + term + n.Lower().String(), expect.IsChallengeName(e.Name)})
+				add(n, Ref{RuleMailTarget, owner + " TXT " + term + n.Lower().String(), false})
 			}
 		}
 	}

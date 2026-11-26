@@ -38,6 +38,7 @@ osk-dns-watcher compares what the servers of your domains answer with your expec
 - Sometimes the nameservers and the DS change together, and the nameservers are put back before the next check of the parent zone. In that case, the DS alert stays high and is not raised to critical.
 - `check --expect` shows a DS difference as high. Only the service raises it to critical.
 - A change and its put-back inside one serial interval are not seen. A serial alone cannot tell them from no change.
+- While a watched record has an open alert, an unwatched change that the next serial check sees gives no low alert. The serial cannot tell it from the second step of the watched change. The alert of the watched record still shows that the zone changed.
 - A zone that two providers serve with unrelated serials can give an extra low alert.
 
 ## Nameservers and answers

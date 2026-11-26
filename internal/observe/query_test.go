@@ -639,6 +639,9 @@ func TestAskWaitsForRateSlot(t *testing.T) {
 	o := askObserver(t, Config{ExtraRanges: askLab, RateBurst: 1, RateInterval: interval}, f, nil)
 	s := o.newSession(time.Now().Add(time.Minute))
 	srv := askServer(t, "ns1.corp.test.", "10.53.7.11:53")
+	// Slots are fixed from the first booking, so a query sent late after its
+	// slot shortens the next gap; only the time since the first booking holds.
+	first := time.Now()
 	var sent []time.Time
 	for _, n := range []string{"a.corp.test.", "b.corp.test.", "c.corp.test."} {
 		p, _, _ := askDo(t, context.Background(), s, srv, askQuestion(t, n, dnswire.TypeA))
@@ -646,11 +649,12 @@ func TestAskWaitsForRateSlot(t *testing.T) {
 	}
 	// Timers do not fire early; the margin covers the clock reads around them.
 	for i := 1; i < 3; i++ {
-		if gap := f.call(t, i).at.Sub(f.call(t, i-1).at); gap < interval-10*time.Millisecond {
-			t.Errorf("query %d went %v after the one before, want at least %v", i+1, gap, interval)
+		want := time.Duration(i)*interval - 10*time.Millisecond
+		if d := f.call(t, i).at.Sub(first); d < want {
+			t.Errorf("query %d went %v after the first booking, want at least %v", i+1, d, want)
 		}
-		if gap := sent[i].Sub(sent[i-1]); gap < interval-10*time.Millisecond {
-			t.Errorf("Sent of query %d is %v after the one before, want at least %v", i+1, gap, interval)
+		if d := sent[i].Sub(first); d < want {
+			t.Errorf("Sent of query %d is %v after the first booking, want at least %v", i+1, d, want)
 		}
 	}
 	start := time.Now()

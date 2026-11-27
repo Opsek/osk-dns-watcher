@@ -367,6 +367,40 @@ func TestPostTimesOutWithContext(t *testing.T) {
 	}
 }
 
+// A status that comes back after the deadline is a timeout, so that the
+// caller sends again: it may be the empty 200 that a receiver writes when the
+// client hangs up, with the alert never taken.
+func TestPostAnswerAfterDeadline(t *testing.T) {
+	var requests atomic.Int64
+	srv, host, pool := hclServer(t, func(w http.ResponseWriter, r *http.Request) { requests.Add(1) })
+	resp, err := httpclient.New([]string{host}, pool).Post(hclPastCtx{context.Background()}, srv.URL+"/", "application/json", []byte("{}"))
+	if !errors.Is(err, httpclient.ErrTimeout) || resp.Status != 0 {
+		t.Errorf("an answer after the deadline: status %d, error %v; want ErrTimeout and no answer", resp.Status, err)
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("the server got %d requests, want 1: the answer must have come back", n)
+	}
+}
+
+// A status that came in time stays the answer when the deadline then cuts
+// its body: an error would send the alert twice.
+func TestPostKeepsAStatusThatCameInTime(t *testing.T) {
+	release := make(chan struct{})
+	srv, host, pool := hclServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, "0123456789")
+		w.(http.Flusher).Flush()
+		<-release
+	})
+	t.Cleanup(func() { close(release) })
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	resp, err := httpclient.New([]string{host}, pool).Post(ctx, srv.URL+"/", "application/json", nil)
+	if err != nil || resp.Status != http.StatusOK || len(resp.Body) > 10 {
+		t.Errorf("a body cut by the deadline: status %d, %d octets, %v; want 200 and at most the 10 octets sent", resp.Status, len(resp.Body), err)
+	}
+}
+
 // The body of an answer is cut to MaxBody octets.
 func TestPostCutsTheBody(t *testing.T) {
 	data := make([]byte, 1<<20)

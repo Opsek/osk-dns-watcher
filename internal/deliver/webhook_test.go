@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1105,6 +1106,37 @@ func (q wbhQuick) Send(_ context.Context, body []byte) deliver.Outcome {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	return q.Webhook.Send(ctx, body)
+}
+
+// wbhPastCtx is a context whose deadline has passed but whose timer has not
+// fired, so net/http goes on with the request. It holds still the race in
+// which an answer comes in at the deadline, such as the empty 200 that a
+// receiver writes when the client hangs up.
+type wbhPastCtx struct{ context.Context }
+
+func (wbhPastCtx) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }
+
+// An answer after the deadline does not mark the row sent: the receiver may
+// never have taken the alert, and a second copy is safe where a loss is not.
+func TestWebhookAnswerAfterDeadlineIsSentAgain(t *testing.T) {
+	var requests atomic.Int64
+	srv, trusting := dlvServer(t, func(w http.ResponseWriter, r *http.Request) { requests.Add(1) })
+	s, _ := dlvStore(t)
+	hook := deliver.NewWebhook(trusting, "siem", srv.URL+"/hook", wbhKey(), decide.SeverityLow)
+	e := dlvOpen(t, "www.corp.test.", decide.SeverityHigh, decide.SeverityHigh)
+	if err := s.Apply(e.Alert.Check, false, dlvLater, deliver.Writes([]alert.Event{e}, []deliver.Channel{hook})); err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := deliver.Pass(wbhPastCtx{context.Background()}, s, []deliver.Channel{hook}, dlvLater)
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("%d attempts, %v; want 1 and no error", len(attempts), err)
+	}
+	if d := attempts[0].Done; d.State != store.RowPending || d.Reason != `no answer "timeout"` {
+		t.Errorf("state %v, reason %q; want pending, no answer \"timeout\"", d.State, d.Reason)
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("the receiver got %d requests, want 1: the answer must have come back", n)
+	}
 }
 
 // The URL of a webhook and its key are secrets. Whatever goes wrong, neither

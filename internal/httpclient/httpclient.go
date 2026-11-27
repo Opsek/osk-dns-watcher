@@ -52,8 +52,9 @@ var ErrNotPermitted = errors.New("network: no permitted address")
 
 type Client struct {
 	hosts []string
-	http  *http.Client
-	get   *http.Client // the same transport; Get puts its timeout in the context
+	// No Timeout: Post and Get put theirs in the context, so that the
+	// deadline of the context is the earlier of it and the caller's.
+	http *http.Client
 }
 
 type Response struct {
@@ -149,8 +150,7 @@ func newClient(hosts []string, roots *x509.CertPool, dial func(ctx context.Conte
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
 		hosts: slices.Clone(hosts),
-		http:  &http.Client{Transport: transport, Timeout: Timeout, CheckRedirect: noRedirect},
-		get:   &http.Client{Transport: transport, CheckRedirect: noRedirect},
+		http:  &http.Client{Transport: transport, CheckRedirect: noRedirect},
 	}
 }
 
@@ -160,13 +160,22 @@ type Header struct{ Name, Value string }
 // Post sends body to rawURL. A URL that is not https or whose host is not
 // listed fails before any I/O. Each header is set after Content-Type.
 func (c *Client) Post(ctx context.Context, rawURL, contentType string, body []byte, headers ...Header) (Response, error) {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
 	first := Header{Name: "Content-Type", Value: contentType}
-	resp, err := c.send(ctx, c.http, http.MethodPost, rawURL, bytes.NewReader(body), append([]Header{first}, headers...))
+	resp, err := c.send(ctx, http.MethodPost, rawURL, bytes.NewReader(body), append([]Header{first}, headers...))
 	if err != nil {
 		return Response{}, err
 	}
-	// The status is the answer. A body cut short by a failure only shortens
-	// it; turning a 2xx into an error would send it twice.
+	// A status that came in time is the answer, and a body cut short by a
+	// failure only shortens it: turning a 2xx into an error would send it
+	// twice. A status that came after the end of ctx may be no answer at
+	// all, so the caller sends again; a second copy is safe, a lost alert is
+	// not.
+	if late(ctx) {
+		_ = resp.Body.Close()
+		return Response{}, ErrTimeout
+	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, MaxBody))
 	_ = resp.Body.Close()
 	return answer(resp, data), nil
@@ -177,8 +186,6 @@ func (c *Client) Post(ctx context.Context, rawURL, contentType string, body []by
 // gives ErrTooLarge and no body, so that a cut text is never read. Each
 // header is set after "Accept: application/json".
 func (c *Client) Get(ctx context.Context, rawURL string, limit int64, headers ...Header) (Response, error) {
-	// In the context, not in http.Client.Timeout, so that the deadline of ctx
-	// is the earlier of this one and the caller's.
 	ctx, cancel := context.WithTimeout(ctx, GetTimeout)
 	defer cancel()
 	// The transport calls GotConn on this goroutine, before Do returns, and
@@ -188,7 +195,7 @@ func (c *Client) Get(ctx context.Context, rawURL string, limit int64, headers ..
 		addr, _ = netip.ParseAddrPort(info.Conn.RemoteAddr().String())
 	}}
 	first := Header{Name: "Accept", Value: "application/json"}
-	resp, err := c.send(httptrace.WithClientTrace(ctx, trace), c.get, http.MethodGet, rawURL, nil, append([]Header{first}, headers...))
+	resp, err := c.send(httptrace.WithClientTrace(ctx, trace), http.MethodGet, rawURL, nil, append([]Header{first}, headers...))
 	if err != nil {
 		return Response{}, err
 	}
@@ -197,15 +204,10 @@ func (c *Client) Get(ctx context.Context, rawURL string, limit int64, headers ..
 	// caller reads the body whole or not at all.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	_ = resp.Body.Close()
-	end, _ := ctx.Deadline()
 	switch {
 	case err != nil:
 		return Response{}, doError(err)
-	case !time.Now().Before(end):
-		// net/http may still hand over an answer that came in as the
-		// deadline passed, such as the empty 200 that a server writes when
-		// the client hangs up at the deadline. The clock decides, not
-		// ctx.Err: the timer of ctx may fire late.
+	case late(ctx):
 		return Response{}, ErrTimeout
 	case int64(len(data)) > limit:
 		return Response{}, ErrTooLarge
@@ -215,10 +217,20 @@ func (c *Client) Get(ctx context.Context, rawURL string, limit int64, headers ..
 	return r, nil
 }
 
-// send makes one request through hc, with the headers set in order, and
-// gives the answer with its body still to read. A URL that is not https or
-// whose host is not listed fails before any I/O.
-func (c *Client) send(ctx context.Context, hc *http.Client, method, rawURL string, body io.Reader, headers []Header) (*http.Response, error) {
+// late reports whether ctx has ended, by a cancel such as a stop of the
+// service or by its deadline. net/http may still hand over an answer that
+// came in as ctx ended, such as the empty 200 that a server writes when the
+// client hangs up. For the deadline the clock decides as well as ctx.Err: the
+// timer of ctx may fire late.
+func late(ctx context.Context) bool {
+	end, ok := ctx.Deadline()
+	return ctx.Err() != nil || ok && !time.Now().Before(end)
+}
+
+// send makes one request, with the headers set in order, and gives the
+// answer with its body still to read. A URL that is not https or whose host
+// is not listed fails before any I/O.
+func (c *Client) send(ctx context.Context, method, rawURL string, body io.Reader, headers []Header) (*http.Response, error) {
 	u, err := parse(rawURL)
 	if err != nil {
 		return nil, err
@@ -233,12 +245,12 @@ func (c *Client) send(ctx context.Context, hc *http.Client, method, rawURL strin
 	for _, h := range headers {
 		req.Header.Set(h.Name, h.Value)
 	}
-	resp, err := hc.Do(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		// net/http lets the dial of a cut request go on, for a later request
 		// to use. This client keeps no connection, so the dial would only
 		// outlive the work, a stop of the service included.
-		hc.CloseIdleConnections()
+		c.http.CloseIdleConnections()
 		return nil, doError(err)
 	}
 	return resp, nil

@@ -68,3 +68,32 @@ func TestDoErrorTimeouts(t *testing.T) {
 		}
 	}
 }
+
+// hcePastCtx has a deadline that has passed while its timer has not fired.
+type hcePastCtx struct{ context.Context }
+
+func (hcePastCtx) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }
+
+// A context has ended when it is cancelled or when its deadline has passed,
+// even before its timer fires; a context with no deadline ends only by a
+// cancel.
+func TestLate(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	inTime, cancelInTime := context.WithTimeout(context.Background(), time.Hour)
+	defer cancelInTime()
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{
+		{"deadline passed, timer not fired", hcePastCtx{context.Background()}, true},
+		{"cancelled, no deadline", cancelled, true},
+		{"in time", inTime, false},
+		{"no deadline, not cancelled", context.Background(), false},
+	} {
+		if got := late(c.ctx); got != c.want {
+			t.Errorf("%s: late gives %v; want %v", c.name, got, c.want)
+		}
+	}
+}

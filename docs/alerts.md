@@ -102,7 +102,7 @@ The block of each of these three alerts starts with a line `cert`. It names the 
 
 The alert about an authority and the alert about a wildcard certificate tell each new certificate with a `changed again` message, a renewal too. A restart tells nothing again. A renewal behind an open alert about hosts sends nothing.
 
-A delegated challenge is a `_acme-challenge` name that is a CNAME, or that holds an NS set. `init` and `snapshot` write its CNAME or NS line. A change of its target gives the **HIGH** record-set alert. The target of a challenge CNAME gives a dangling-name alert only when its zone is no longer delegated. A target name that does not exist inside a live zone is the normal state between requests.
+A delegated challenge is a `_acme-challenge` name that is a CNAME, or that holds an NS set. `init` and `snapshot` write its CNAME or NS line. A change of its target gives the **HIGH** record-set alert. The target of a challenge CNAME gives a dangling-name alert only when its zone is no longer delegated. Only a challenge CNAME may point at a name that does not exist inside a live zone. That is the normal state between requests. An NS, MX, or SPF include at a challenge name gives the dangling-name alert as usual when its host is missing.
 
 ## The watch itself
 

@@ -274,7 +274,7 @@ On 17 Nov 2026, the terms of the source said that use without a key is for perso
 The service fetches the MTA-STS policy file of a domain exactly when the expectations file of the domain has an `mta-sts` line. No setting turns the fetch on. Each fetch is one HTTPS GET of `https://mta-sts.<domain>/.well-known/mta-sts.txt`, to that host only. The fetch runs every `other` interval, 5 minutes by default. It sends no secret and no data of yours.
 
 - The service looks up `mta-sts.<domain>` through the resolver of the machine. It connects only to a public address of that name, or to one in `network.extra_ranges`. It checks the certificate of the host against the certificates that the system trusts. That check shows that the answer is the domain's.
-- The fetch uses no proxy, follows no redirect, and waits at most 30 seconds. It takes only status 200, with a body of at most 64 kilobytes.
+- The fetch uses no proxy, follows no redirect, and waits at most 30 seconds. An answer that comes in at that limit counts as a timeout. It takes only status 200, with a body of at most 64 kilobytes.
 - A body that arrives but cannot be read as a policy is a difference from the line, because senders act as if there were no policy.
 - A fetch that fails never means "no policy". After 15 minutes of failing fetches, an alert of a failing check opens. The log line of each failed fetch names the cause in parentheses, for example `failed bad-answer (HTTP status 404)`. The other causes are `timeout`, `network: name lookup failed`, `network: certificate not trusted`, `network: cannot connect`, `network: no usable answer`, `network: no permitted address`, and `the policy file is larger than 65536 octets`.
 

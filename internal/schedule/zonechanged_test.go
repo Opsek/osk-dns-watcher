@@ -510,6 +510,39 @@ func TestBackwardMoveToAToldSerialIsNoNews(t *testing.T) {
 	}
 }
 
+// A move to another new serial ends a round that a notice explains; that
+// notice told the serial of the round. When a machine that lags later gives
+// that serial again, the move back is no news.
+func TestMoveBackToASerialExplainedWhenAMoveEndedItsRoundIsNoNews(t *testing.T) {
+	zone := schZoneKeys(t)
+	s := rndNew(t)
+	zcSerialRun(t, s, schSec(7), 2, 2, 2, false, nil)
+	rndNotice(t, s, zone[0], schSec(8), schSec(9), rndOwn(zone[0]))
+	zcSerialRun(t, s, schSec(14), 3, 3, 2, false, nil)
+	zcNoticeRound(t, s, schSec(15))
+	zcSerialRun(t, s, schSec(21), 3, 3, 0, true, nil)
+	zcSerialRun(t, s, schSec(28), 2, 3, 1, false, nil)
+	zcRound(t, s, "the round of the move back", schSec(29), nil, nil)
+}
+
+// The notice at the next run of a check that stood explains the waiting
+// moves once a serial run shows no other change; that notice told their
+// serial. A machine that lags and goes to the old serial and back to the
+// told one shows no news in either round.
+func TestMoveBackToASerialThatExplainedWaitingMovesIsNoNews(t *testing.T) {
+	apex := schZoneKeys(t)[0]
+	open := zcOpen(decide.RuleRecordSet, apex)
+	s := zcWaiting(t, decide.RuleRecordSet)
+	_, moves, ok := schEndOpen(t, s, schUsable(t, apex, schSec(51)), open, schSec(52),
+		rndChange(decide.RuleRecordSet, decide.OpResolve, apex))
+	schWantJudged(t, "the next run, which ends the alert", moves, ok, false, nil)
+	zcSerialRun(t, s, schSec(56), 2, 2, 0, true, nil)
+	zcSerialRun(t, s, schSec(63), 1, 2, 1, false, nil)
+	zcRound(t, s, "the round of the old serial", schSec(64), nil, nil)
+	zcSerialRun(t, s, schSec(70), 2, 2, 1, false, nil)
+	zcRound(t, s, "the round of the move back", schSec(71), nil, nil)
+}
+
 // An address that goes to a new serial and back shows no change once its
 // moves are merged: within one round, and while its moves wait for the
 // bound of the reports.

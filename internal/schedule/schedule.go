@@ -562,9 +562,15 @@ func (s *Schedule) Judged(o obs.Observation, open []decide.Finding, changes []de
 		// The next own run of the check is due one interval after the
 		// schedule handed this run out. The run began a little later, by a
 		// lag that differs from run to run, so one interval after o.Start can
-		// fall after the start of that next run. With no start (a Replace
-		// while the run was in flight), any later run ends the wait.
-		next := s.starts[k].Add(s.plan[i].Interval)
+		// fall after the start of that next run. A Replace while the run was
+		// in flight forgets that instant, and the run it starts at once may
+		// meet the same machine that lags, so it must not end the wait. Then
+		// o.Start serves: every later own run starts after this one ended.
+		start, handed := s.starts[k]
+		if !handed {
+			start = o.Start
+		}
+		next := start.Add(s.plan[i].Interval)
 		if inRound && s.judgeRound(k, o, stands(k, open), next, now) {
 			told = true
 		}

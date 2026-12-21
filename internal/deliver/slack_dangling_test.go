@@ -206,7 +206,7 @@ func dngRules() []dngRule {
 func dngEvent(t testing.TB, kind alert.EventKind, r dngRule) alert.Event {
 	e := alert.Event{
 		Kind: kind,
-		Alert: alert.Alert{ID: 4, Open: kind != alert.EventResolve, Rule: r.rule, Severity: r.sev, Peak: r.sev, Check: r.key(t),
+		Alert: alert.Alert{Open: kind != alert.EventResolve, Rule: r.rule, Severity: r.sev, Peak: r.sev, Check: r.key(t),
 			Expected: r.expected, Lines: r.lines(t), Opened: dlvOpened, LastClean: dlvLastClean, Noticed: dlvNoticed},
 		Was: decide.SeverityMedium,
 		At:  dlvResolved,
@@ -393,8 +393,8 @@ func TestWebhookMessageCarriesTheDanglingRules(t *testing.T) {
 }
 
 // Hostile data in the six rules: only printable octets, two stars outside
-// code, 6 backticks plus 2 for each code span (the data can add none), at
-// most 6 server lines and at most 3000 octets.
+// code, 6 backticks plus 2 for each code span before the number line (the
+// data can add none), at most 6 server lines and at most 3000 octets.
 func TestSlackMessagePropertyOfTheDanglingRules(t *testing.T) {
 	seed := uint64(time.Now().UnixNano())
 	t.Logf("seed %d", seed)
@@ -422,8 +422,12 @@ func dngFault(e alert.Event, spans int) string {
 	if fault := dlvOctetFault(text); fault != "" {
 		return fault
 	}
+	text, fault := dlvFourParts(e, text)
+	if fault != "" {
+		return fault
+	}
 	if got, want := strings.Count(text, "`"), 6+2*spans; got != want {
-		return fmt.Sprintf("%d backticks, want %d", got, want)
+		return fmt.Sprintf("%d backticks before the number line, want %d", got, want)
 	}
 	lines := strings.Split(text, "\n")
 	n := len(lines)
@@ -544,7 +548,7 @@ func TestSlackTextOfTheEndOfOtherRulesStaysResolved(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := alert.Event{Kind: alert.EventResolve, Was: decide.SeverityHigh, At: dlvResolved, Alert: alert.Alert{
-				ID: 5, Rule: c.rule, Severity: decide.SeverityHigh, Peak: decide.SeverityHigh, Check: c.key,
+				Rule: c.rule, Severity: decide.SeverityHigh, Peak: decide.SeverityHigh, Check: c.key,
 				Expected: "www.corp.test. A 10.53.0.81", Opened: dlvOpened, LastClean: dlvLastClean, Noticed: dlvNoticed, Resolved: dlvResolved}}
 			got := deliver.SlackText(e)
 			lines := strings.Split(got, "\n")

@@ -180,6 +180,12 @@ func TestFailingRowBlocksNothing(t *testing.T) {
 		if err := s.Apply(f.Check, false, at, deliver.Writes(e, channels)); err != nil {
 			t.Fatal(err)
 		}
+		// The store made the message with the number it gave the alert.
+		open, err := s.OpenAlerts(f.Check)
+		if err != nil || len(open) != 1 {
+			t.Fatalf("OpenAlerts: %+v, %v; want one alert", open, err)
+		}
+		e[0].Alert.ID = open[0].ID
 		events = append(events, e...)
 	}
 	dlvLabctl(t, "hooks", "reply", "400", "1", "--body", "invalid_payload")

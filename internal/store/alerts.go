@@ -16,7 +16,8 @@ import (
 // Delivery is one notice of an event to one channel.
 type Delivery struct {
 	Channel, Label string
-	Body           []byte
+	Body           []byte                   // the body of a notice
+	Message        func(alert.Event) []byte // the body of an event; Apply calls it with the alert's id set
 }
 
 type Write struct {
@@ -101,6 +102,7 @@ func apply(tx *sql.Tx, k obs.Key, clean bool, now time.Time, writes []Write) err
 			continue
 		}
 		e := w.Event
+		e.Alert.ID = id
 		res, err := tx.Exec("INSERT INTO event (alert, kind, severity, was, value, at) VALUES (?, ?, ?, ?, ?, ?)",
 			id, e.Kind.String(), e.Alert.Severity, e.Was, e.Alert.Value, nanos(e.At))
 		if err != nil {
@@ -111,8 +113,14 @@ func apply(tx *sql.Tx, k obs.Key, clean bool, now time.Time, writes []Write) err
 			return err
 		}
 		for _, d := range w.Deliveries {
+			// A new alert has its number only now, so the body of an event is
+			// made here.
+			body := d.Body
+			if d.Message != nil {
+				body = d.Message(e)
+			}
 			_, err := tx.Exec(`INSERT INTO delivery (event, channel, label, body, state, attempts, created, next_at, reason, done_at)
-				VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, '', 0)`, event, d.Channel, d.Label, d.Body, nanos(now), nanos(now))
+				VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, '', 0)`, event, d.Channel, d.Label, body, nanos(now), nanos(now))
 			if err != nil {
 				return err
 			}

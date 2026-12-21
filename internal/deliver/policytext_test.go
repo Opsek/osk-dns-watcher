@@ -51,7 +51,7 @@ func pctServers(t testing.TB, n int, text string) []alert.Line {
 
 func pctEvent(t testing.TB, kind alert.EventKind, lines []alert.Line, words []string) alert.Event {
 	a := alert.Alert{
-		ID: 4, Open: kind != alert.EventResolve, Rule: decide.RuleMTASTS, Severity: decide.SeverityMedium, Peak: decide.SeverityMedium,
+		Open: kind != alert.EventResolve, Rule: decide.RuleMTASTS, Severity: decide.SeverityMedium, Peak: decide.SeverityMedium,
 		Check: pctKey(t), Expected: pctWas, Lines: lines, Value: emlwValue(lines, words),
 		Opened: dlvOpened, LastClean: dlvLastClean, Noticed: dlvNoticed,
 	}

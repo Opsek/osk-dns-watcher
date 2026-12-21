@@ -695,6 +695,62 @@ func TestUpdateOfAlertThatIsNotOpenFails(t *testing.T) {
 	}
 }
 
+// The body of an event is made once its alert has a number: each open of
+// one Apply gets the id of its own new row, an update the id of its alert,
+// and a delivery with a body stores that body as it is.
+func TestApplyGivesEachMessageItsAlertNumber(t *testing.T) {
+	s := stoOpen(t, stoDir(t))
+	www := stoWWW(t)
+	var told []alert.Event
+	message := func(e alert.Event) []byte {
+		told = append(told, e)
+		return []byte(fmt.Sprintf("alert %d", e.Alert.ID))
+	}
+	write := func(kind alert.EventKind, a alert.Alert, at time.Time) Write {
+		w := stoWrite(kind, a, a.Severity, at, "siem")
+		w.Deliveries = append(w.Deliveries, Delivery{Channel: "slack", Label: kind.String() + " to slack", Message: message})
+		return w
+	}
+	rs, zone := stoAlert(t, decide.RuleRecordSet, www, "10.53.0.99"), stoAlert(t, decide.RuleZone, www, "www.corp.test.")
+	writes := []Write{write(alert.EventOpen, rs, stoT0), write(alert.EventOpen, zone, stoT0)}
+	stoApply(t, s, www, false, stoT0, writes...)
+	// OpenAlerts gives the alerts by id, so in the order of their opens.
+	open := stoOpenAlerts(t, s, www)
+	if len(open) != 2 || open[0].Rule != decide.RuleRecordSet || open[1].Rule != decide.RuleZone {
+		t.Fatalf("OpenAlerts gives %v, want the record-set alert, then the zone alert", open)
+	}
+	rs.ID, rs.Value, rs.Noticed = open[0].ID, rs.Value+" (update)", stoT0.Add(time.Minute)
+	writes = append(writes, write(alert.EventUpdate, rs, stoT0.Add(time.Minute)))
+	stoApply(t, s, www, false, stoT0.Add(time.Minute), writes[2])
+
+	ids := []int64{open[0].ID, open[1].ID, open[0].ID}
+	if len(told) != len(writes) {
+		t.Fatalf("Message was called %d times, want once for each of %d events", len(told), len(writes))
+	}
+	var bodies []string
+	for i, w := range writes {
+		w.Event.Alert.ID = ids[i]
+		if told[i].Kind != w.Event.Kind || stoAlertText(told[i].Alert) != stoAlertText(w.Event.Alert) {
+			t.Errorf("event %d: Message got %v of\n%s\nwant %v of\n%s", i, told[i].Kind, stoAlertText(told[i].Alert),
+				w.Event.Kind, stoAlertText(w.Event.Alert))
+		}
+		bodies = append(bodies, fmt.Sprintf("alert %d", ids[i]))
+	}
+	var got, gotSiem []string
+	for _, r := range stoDue(t, s, "slack", stoT0.Add(time.Hour)) {
+		got = append(got, string(r.Body))
+	}
+	for _, r := range stoDue(t, s, "siem", stoT0.Add(time.Hour)) {
+		gotSiem = append(gotSiem, string(r.Body))
+	}
+	if !slices.Equal(got, bodies) {
+		t.Errorf("the bodies made by Message are %q, want %q", got, bodies)
+	}
+	if want := slices.Repeat([]string{`{"text":"siem"}`}, 3); !slices.Equal(gotSiem, want) {
+		t.Errorf("the bodies given as they are became %q, want %q", gotSiem, want)
+	}
+}
+
 // A trigger makes one statement of Apply fail, from the first write's rows
 // to the last statement, and nothing of that Apply may stay.
 func TestApplyFailureWritesNothing(t *testing.T) {
@@ -715,10 +771,15 @@ func TestApplyFailureWritesNothing(t *testing.T) {
 
 			x.Severity, x.Peak, x.Value = decide.SeverityCritical, decide.SeverityCritical, "10.53.0.11:53 ns1.corp.test. 10.53.0.98"
 			now := stoT0.Add(time.Minute)
+			// The body of the last open holds the number of its new alert,
+			// which a failed Apply must not keep either.
+			numbered := stoWrite(alert.EventOpen, stoAlert(t, decide.RuleNotCovered, www, "10.53.0.99"), decide.SeverityHigh, now)
+			numbered.Deliveries = []Delivery{{Channel: "slack", Label: "open to slack",
+				Message: func(e alert.Event) []byte { return []byte(fmt.Sprintf("alert %d", e.Alert.ID)) }}}
 			writes := []Write{
 				stoWrite(alert.EventOpen, stoAlert(t, decide.RuleZone, www, "www.corp.test."), decide.SeverityHigh, now, "slack", "hook"),
 				stoWrite(alert.EventEscalate, x, decide.SeverityHigh, now, "slack"),
-				stoWrite(alert.EventOpen, stoAlert(t, decide.RuleNotCovered, www, "10.53.0.99"), decide.SeverityHigh, now),
+				numbered,
 			}
 			stoExec(t, s, "CREATE TRIGGER sto_fault "+c.trigger+" BEGIN SELECT RAISE(ABORT, 'planted fault'); END")
 			err := s.Apply(www, true, now, writes)
@@ -734,7 +795,7 @@ func TestApplyFailureWritesNothing(t *testing.T) {
 
 			stoExec(t, s, "DROP TRIGGER sto_fault")
 			stoApply(t, s, www, true, now, writes...)
-			if got, want := stoCounts(t, s), "alert 3, event 4, delivery 3, check_state 1"; got != want {
+			if got, want := stoCounts(t, s), "alert 3, event 4, delivery 4, check_state 1"; got != want {
 				t.Errorf("after the same Apply without the fault: %s, want %s", got, want)
 			}
 		})

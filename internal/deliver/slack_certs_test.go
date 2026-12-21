@@ -370,7 +370,7 @@ func TestSlackTextOfADNSCheckFailingKeepsItsWords(t *testing.T) {
 func crtWant(e alert.Event, names []string) wbhAlert {
 	a := e.Alert
 	w := wbhAlert{
-		Schema: 1, Type: "alert", ID: wbhID(a.Rule.String()+" certificates corp.test.", e.Kind.String(), wbhNanos(e.At)),
+		Schema: 1, Type: "alert", ID: wbhID(a.Rule.String()+" certificates corp.test.", e.Kind.String(), wbhNanos(e.At)), Alert: a.ID,
 		At: wbhTime(e.At), Event: e.Kind.String(), Severity: a.Severity.String(), Was: e.Was.String(), Rule: a.Rule.String(),
 		Check:    wbhCheck{Kind: "certificates", Domain: "corp.test.", Name: "corp.test.", Rtype: ""},
 		Expected: dlvClean(a.Expected, 160), Seen: []wbhSeen{}, Value: names,
@@ -436,9 +436,10 @@ var crtFiles = []string{
 
 // Any bytes that the source parser reads, judged by the three rules and shown
 // as an open event, a changed alert and a resolve: the Slack text keeps the
-// layout and its octets, with two stars and 6 + 2F backticks (F is 1), and the
-// webhook body is valid JSON that carries the same text, with no server and
-// no type.
+// layout and its octets, with two stars and 6 + 2F backticks (F is 1) before
+// the number line, and the webhook body is valid JSON that carries the same
+// text and number, with no server and no type. The data gives the number
+// too.
 func FuzzCertificateText(f *testing.F) {
 	var many []string
 	for i := range 40 {
@@ -465,20 +466,22 @@ func FuzzCertificateText(f *testing.F) {
 				t.Fatal(err)
 			}
 			for _, finding := range decide.CertificateFindings(file, c) {
-				crtCheckFinding(t, finding, start)
+				crtCheckFinding(t, finding, start, dlvAlertID(uint64(len(data))))
 			}
 		}
 	})
 }
 
-// crtCheckFinding opens an alert from finding and checks what is sent for it.
-func crtCheckFinding(t *testing.T, finding decide.Finding, now time.Time) {
+// crtCheckFinding opens an alert from finding, gives it the number id as the
+// store does, and checks what is sent for it.
+func crtCheckFinding(t *testing.T, finding decide.Finding, now time.Time, id int64) {
 	t.Helper()
 	out := alert.Transition(alert.Input{Changes: []decide.Change{{Op: decide.OpOpen, Finding: finding, At: now}}, Now: now})
 	if len(out.Events) != 1 {
 		t.Fatalf("%d events for one open of %v", len(out.Events), finding.Rule)
 	}
 	open := out.Events[0]
+	open.Alert.ID = id
 	update := open
 	update.Kind = alert.EventUpdate
 	resolve := open
@@ -496,8 +499,9 @@ func crtCheckFinding(t *testing.T, finding decide.Finding, now time.Time) {
 // crtFault describes the first fault of the Slack text and of the webhook body
 // of e, or returns "".
 func crtFault(e alert.Event, finding decide.Finding) string {
-	// Layout 2: four parts, one code block, octets, the two stars, 6 + 2F
-	// backticks with F = 1, at most 3000 octets.
+	// Layout 2: four parts and the number line, one code block, octets, the
+	// two stars, 6 + 2F backticks with F = 1 before the number line, at most
+	// 3000 octets.
 	if fault := dngFault(e, 1); fault != "" {
 		return fault
 	}
@@ -505,7 +509,8 @@ func crtFault(e alert.Event, finding decide.Finding) string {
 	if !strings.HasPrefix(text, ":") || strings.Contains(text, "seen at") {
 		return "the text starts with no emoji code, or has a server line:\n" + text
 	}
-	if fault := crtViewFault(text, e, finding); fault != "" {
+	parts, _ := dlvFourParts(e, text)
+	if fault := crtViewFault(parts, e, finding); fault != "" {
 		return fault
 	}
 	body := deliver.WebhookMessage(e)
@@ -513,11 +518,12 @@ func crtFault(e alert.Event, finding decide.Finding) string {
 	if err := json.Unmarshal(body, &got); err != nil {
 		return fmt.Sprintf("body %s: %v", body, err)
 	}
-	if fault := wbhShapeFault(body, wbhAlertKeys(len(got.Seen)), &wbhAlert{}); fault != "" {
+	if fault := wbhShapeFault(body, wbhAlertKeys(e.Alert.ID, len(got.Seen)), &wbhAlert{}); fault != "" {
 		return fault
 	}
-	if got.Text != text || got.Rule != finding.Rule.String() || got.Check != (wbhCheck{Kind: "certificates", Domain: "corp.test.", Name: "corp.test.", Rtype: ""}) {
-		return fmt.Sprintf("body %s: text, rule or check differ from the event", body)
+	if got.Text != text || got.Alert != e.Alert.ID || got.Rule != finding.Rule.String() ||
+		got.Check != (wbhCheck{Kind: "certificates", Domain: "corp.test.", Name: "corp.test.", Rtype: ""}) {
+		return fmt.Sprintf("body %s: text, number, rule or check differ from the event", body)
 	}
 	lines := strings.Split(finding.Value, "\n")
 	// A resolve shows no line; the others show six, and count the rest.

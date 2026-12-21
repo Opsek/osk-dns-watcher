@@ -36,7 +36,7 @@ const (
 func regEvent(t testing.TB, kind alert.EventKind, rule decide.Rule, sev decide.Severity, key obs.Key, expected string, lines ...alert.Line) alert.Event {
 	e := alert.Event{
 		Kind: kind,
-		Alert: alert.Alert{ID: 3, Open: kind != alert.EventResolve, Rule: rule, Severity: sev, Peak: sev, Check: key,
+		Alert: alert.Alert{Open: kind != alert.EventResolve, Rule: rule, Severity: sev, Peak: sev, Check: key,
 			Expected: expected, Lines: lines, Opened: dlvOpened, LastClean: dlvLastClean, Noticed: dlvNoticed},
 		Was: decide.SeverityHigh,
 		At:  dlvResolved,
@@ -290,8 +290,8 @@ func TestWebhookMessageCarriesTheRegistryRules(t *testing.T) {
 }
 
 // Hostile data in the three new rules: only printable octets, two stars
-// outside code, 6 + 2 backticks (one code span), at most 6 server lines and
-// at most 3000 octets.
+// outside code, 6 + 2 backticks (one code span) before the number line, at
+// most 6 server lines and at most 3000 octets.
 func TestSlackMessagePropertyOfTheRegistryRules(t *testing.T) {
 	seed := uint64(time.Now().UnixNano())
 	t.Logf("seed %d", seed)
@@ -314,8 +314,12 @@ func regFault(e alert.Event) string {
 	if fault := dlvOctetFault(text); fault != "" {
 		return fault
 	}
+	text, fault := dlvFourParts(e, text)
+	if fault != "" {
+		return fault
+	}
 	if got := strings.Count(text, "`"); got != 8 {
-		return fmt.Sprintf("%d backticks, want 8", got)
+		return fmt.Sprintf("%d backticks before the number line, want 8", got)
 	}
 	lines := strings.Split(text, "\n")
 	n := len(lines)

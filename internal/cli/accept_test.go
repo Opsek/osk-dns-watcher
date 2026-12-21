@@ -18,6 +18,7 @@ import (
 
 	"github.com/Opsek/osk-dns-watcher/internal/alert"
 	"github.com/Opsek/osk-dns-watcher/internal/decide"
+	"github.com/Opsek/osk-dns-watcher/internal/deliver"
 	"github.com/Opsek/osk-dns-watcher/internal/dnswire"
 	"github.com/Opsek/osk-dns-watcher/internal/expect"
 	"github.com/Opsek/osk-dns-watcher/internal/observe/obs"
@@ -978,6 +979,53 @@ func TestAcceptRefusesACAAAlertThatItCannotChange(t *testing.T) {
 				t.Error("a refused accept changed the file")
 			}
 		})
+	}
+}
+
+// accept refuses with the hint of the rule exactly for the rules whose
+// messages offer no command to copy. For the others it may refuse too, but
+// for what the alert or the file holds, never for the rule.
+func TestAcceptRefusesExactlyTheRulesThatTheMessageDoesNotOffer(t *testing.T) {
+	w := cliNewWorld(t, false)
+	key := cliRecordsKey("corp.test.", "www.corp.test.", dnswire.TypeA)
+	// Every rule: a number past the last rule has no word of its own and
+	// prints as rule<n>.
+	var rules []decide.Rule
+	for r := decide.Rule(1); !strings.HasPrefix(r.String(), "rule"); r++ {
+		rules = append(rules, r)
+	}
+	ids := map[decide.Rule]int64{}
+	cliStore(t, w.state, func(s *store.Store) {
+		for _, r := range rules {
+			text := "10.53.0.99"
+			if r == decide.RuleZone {
+				// A zone alert whose line names no cut is refused in the
+				// same words, for its data.
+				text = "sub.corp.test. NS ns1.dnshost.test."
+			}
+			ids[r] = cliOpen(t, s, cliT0, cliAlert(r, decide.SeverityHigh, key, "10.53.0.81", cliT0, text))[0].ID
+		}
+	})
+	for _, r := range rules {
+		// A refused rule needs a hint of its own: without one it would fall
+		// back to the general hint and no other check would fail.
+		if hint, ok := refusals[r]; ok == deliver.CanAccept(r) || ok && hint == "" {
+			t.Errorf("%v: CanAccept is %t, refusals has an entry %t with the hint %q; want a hint exactly for a refused rule",
+				r, deliver.CanAccept(r), ok, hint)
+		}
+		code, _, errOut := cliAccept(w, strconv.FormatInt(ids[r], 10))
+		refused := strings.HasPrefix(errOut, "osk-dns-watcher: accept cannot change the file for ")
+		if refused == deliver.CanAccept(r) {
+			t.Errorf("%v: CanAccept is %t, and accept gives exit code %d and errors %q", r, deliver.CanAccept(r), code, errOut)
+			continue
+		}
+		hint := fmt.Sprintf("osk-dns-watcher: accept cannot change the file for %s %s alert: %s\n", article(r.String()), r, refusal(r))
+		if refused && (code != 1 || errOut != hint) {
+			t.Errorf("%v: exit code %d, errors %q; want 1 and %q", r, code, errOut, hint)
+		}
+	}
+	if cliRead(t, w.corp) != cliCorpFile {
+		t.Error("accept without --write changed the file")
 	}
 }
 

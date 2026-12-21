@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/Opsek/osk-dns-watcher/internal/alert"
 	"github.com/Opsek/osk-dns-watcher/internal/config"
 	"github.com/Opsek/osk-dns-watcher/internal/decide"
+	"github.com/Opsek/osk-dns-watcher/internal/deliver"
 	"github.com/Opsek/osk-dns-watcher/internal/dnswire"
 	"github.com/Opsek/osk-dns-watcher/internal/expect"
 	"github.com/Opsek/osk-dns-watcher/internal/observe/obs"
@@ -152,38 +154,30 @@ func article(word string) string {
 }
 
 // refusal gives why the file cannot be changed for an alert of rule r, or ""
-// when it can: only these rules compare the set of one line with what the
-// servers show.
+// when it can. Each message offers the command exactly when it can.
 func refusal(r decide.Rule) string {
-	switch r {
-	case decide.RuleNameServers, decide.RuleRecordSet, decide.RuleNotCovered, decide.RuleDS, decide.RuleCAA,
-		decide.RuleCertName, decide.RuleHostnames, decide.RuleZone,
-		decide.RuleSPF, decide.RuleDMARC, decide.RuleDKIM, decide.RuleMTASTS:
+	if deliver.CanAccept(r) {
 		return ""
-	case decide.RuleIssuer:
-		return "the CAA lines and the issuer lines of the file decide which authorities may issue; change them by hand, or have the certificate revoked if it is not yours"
-	case decide.RuleGlue:
-		return "edit the address line of each nameserver host that differs"
-	case decide.RuleGone:
-		return "nothing to accept: the domain must exist at the parent zone"
-	case decide.RuleInvalidFile:
-		return "fix the file"
-	case decide.RuleCheckFailing:
-		return "nothing to accept: no server answers"
-	case decide.RuleZoneChanged:
-		return "nothing to accept: no check saw a watched record change"
-	case decide.RuleDisagree:
-		return "nothing to accept: the servers give different sets; find the server that is wrong"
-	case decide.RuleAliasTarget, decide.RuleMailTarget:
-		return "nothing to accept: the name does not exist; change or remove the line that points at it"
-	case decide.RuleNameServerHost:
-		return "nothing to accept: the nameserver does not exist; change the delegation and the NS line"
-	case decide.RuleChallenge:
-		return "a challenge record changes with each certificate request; remove the line by hand if you use DNS challenges"
-	case decide.RuleWildcard:
-		return "write the lines of the wildcard by hand"
 	}
-	return "edit the file by hand"
+	return cmp.Or(refusals[r], "edit the file by hand")
+}
+
+// refusals are the hints of the rules that accept refuses. A map, not a
+// switch that names every rule: CanAccept alone holds the list of the rules
+// that accept acts on.
+var refusals = map[decide.Rule]string{
+	decide.RuleIssuer:         "the CAA lines and the issuer lines of the file decide which authorities may issue; change them by hand, or have the certificate revoked if it is not yours",
+	decide.RuleGlue:           "edit the address line of each nameserver host that differs",
+	decide.RuleGone:           "nothing to accept: the domain must exist at the parent zone",
+	decide.RuleInvalidFile:    "fix the file",
+	decide.RuleCheckFailing:   "nothing to accept: no server answers",
+	decide.RuleZoneChanged:    "nothing to accept: no check saw a watched record change",
+	decide.RuleDisagree:       "nothing to accept: the servers give different sets; find the server that is wrong",
+	decide.RuleAliasTarget:    "nothing to accept: the name does not exist; change or remove the line that points at it",
+	decide.RuleMailTarget:     "nothing to accept: the name does not exist; change or remove the line that points at it",
+	decide.RuleNameServerHost: "nothing to accept: the nameserver does not exist; change the delegation and the NS line",
+	decide.RuleChallenge:      "a challenge record changes with each certificate request; remove the line by hand if you use DNS challenges",
+	decide.RuleWildcard:       "write the lines of the wildcard by hand",
 }
 
 // seenText refuses when the servers show more than one set: accept cannot

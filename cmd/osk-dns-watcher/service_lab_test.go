@@ -255,15 +255,20 @@ func TestTestAlertFullPath(t *testing.T) {
 }
 
 // svcSameAlertBody compares a webhook body with the example of its
-// documentation: the keys in order and every value, the times and the id
-// apart, which are checked against the run. It gives the id.
+// documentation: the keys in order and every value, the times, the id and
+// the number of the alert apart, which are checked against the run and the
+// text. It gives the id.
 func svcSameAlertBody(t *testing.T, h cliLabHook, want map[string]string, wantText []string, times ...slkRun) string {
 	t.Helper()
 	keys, values := svcBody(t, h)
-	order := []string{"schema", "type", "id", "at", "event", "severity", "was", "rule", "check", "expected", "seen", "more", "value",
+	order := []string{"schema", "type", "id", "alert", "at", "event", "severity", "was", "rule", "check", "expected", "seen", "more", "value",
 		"first_seen", "last_clean", "resolved", "text"}
 	if !slices.Equal(keys, order) {
 		t.Errorf("the webhook body has the keys %q, want %q", keys, order)
+	}
+	text := svcString(values["text"])
+	if last := text[strings.LastIndex(text, "\n")+1:]; slkNumber.FindString(last) != string(values["alert"]) {
+		t.Errorf("the webhook body holds the alert %s, and its text ends with %q", values["alert"], last)
 	}
 	for k, v := range want {
 		if string(values[k]) != v {
@@ -281,7 +286,7 @@ func svcSameAlertBody(t *testing.T, h cliLabHook, want map[string]string, wantTe
 			}
 		}
 	}
-	slkSameText(t, svcString(values["text"]), wantText, times...)
+	slkSameText(t, text, wantText, times...)
 	return id
 }
 
@@ -344,6 +349,86 @@ func TestWebhookSigned(t *testing.T) {
 	resolveID := svcSameAlertBody(t, hooks[1], end, slkNameServersResolved, slkRun{start: set, end: opened.at}, slkRun{start: back, end: resolved.at})
 	if resolveID == openID || !svcVerify(w.key, []byte(hooks[1].Body), hooks[1].Headers, svcHookTime(t, hooks[1])) {
 		t.Errorf("the resolve has the id %s of the open, or does not pass the check of the receiver", resolveID)
+	}
+}
+
+// The Slack message of a changed record ends with the number that status
+// lists and the command to copy. That command prints the change of the
+// line, and with --write and the code it printed writes it. The RESOLVED
+// message ends with the same number and no command, the webhook body of the
+// open holds the number, and the notice of the changed file has none.
+func TestServiceMessageNamesTheAlertToAccept(t *testing.T) {
+	w := cliLabSetup(t, true, nil, map[string]string{"fast": "5s"})
+	svc := cliLabStart(t, w)
+	n := w.n
+	const label = "high record-set records www.corp.test. A"
+	set := time.Now()
+	expCtl(t, "set", "both", "www.corp.test.", "300", "A", n+"99")
+	for _, channel := range []string{"slack", "siem"} {
+		svc.wait(t, "the open on "+channel, set.Add(12*time.Second), func(l cliLabLog) bool { return l.Text == "delivery "+channel+" sent open "+label })
+	}
+	_, out, _ := cliLabOsk("status", "--config", w.config)
+	m := regexp.MustCompile(`(?m)^open (\d+) ` + regexp.QuoteMeta(label) + ` since `).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("status lists no open alert of www:\n%s", out)
+	}
+	id := m[1]
+	command := "alert " + id + " · to accept: `./osk-dns-watcher accept " + id + "`"
+	if text := regTextWith(t, cliLabSlackTexts(t, w), ":red_circle: *HIGH* · `www.corp.test. A` changed"); !strings.HasSuffix(text, "\n\n"+command) {
+		t.Errorf("the Slack message:\n%s\nwant it to end with an empty line and %q", text, command)
+	}
+	var numbers []string
+	for _, h := range svcOn(t, w.hookPath) {
+		if _, values := svcBody(t, h); svcString(values["event"]) == "open" {
+			numbers = append(numbers, string(values["alert"]))
+		}
+	}
+	if !slices.Equal(numbers, []string{id}) {
+		t.Errorf("the webhook bodies of the open hold the alert %q, want %s", numbers, id)
+	}
+
+	// The command of the message, with the config of the test.
+	change := []string{w.expect + ":4", "- www.corp.test. A " + n + "81", "+ www.corp.test. A " + n + "99"}
+	writeCode := cliLabCode(id, w.expect, "www.corp.test. A "+n+"81", "www.corp.test. A "+n+"99")
+	code, out, errOut := cliLabOsk("accept", "--config", w.config, id)
+	toWrite := "To write this change: osk-dns-watcher accept --config " + w.config + " --write " + writeCode + " " + id
+	if want := strings.Join(append(change, toWrite), "\n") + "\n"; code != 0 || errOut != "" || out != want {
+		t.Errorf("accept %s: exit code %d, errors %q, output:\n%s\nwant 0, none and:\n%s", id, code, errOut, out, want)
+	}
+	written := time.Now()
+	code, out, errOut = cliLabOsk("accept", "--config", w.config, "--write", writeCode, id)
+	if want := strings.Join(append(change, "written"), "\n") + "\n"; code != 0 || errOut != "" || out != want {
+		t.Errorf("accept --write %s: exit code %d, errors %q, output:\n%s\nwant 0, none and:\n%s", id, code, errOut, out, want)
+	}
+	if after, err := os.ReadFile(w.expect); err != nil || string(after) != strings.Replace(cliLabFile(n), n+"81", n+"99", 1) {
+		t.Errorf("the file after accept --write:\n%s\nwant only the line of www changed", after)
+	}
+
+	// Two reads of the file that agree, 5 s apart, then the next run of www.
+	deadline := written.Add(5*time.Second + 5*time.Second + 3750*time.Millisecond + 3*time.Second)
+	for _, sent := range []string{"resolve " + label, "notice expectations corp.test."} {
+		svc.wait(t, "the message "+sent, deadline, func(l cliLabLog) bool { return l.Text == "delivery slack sent "+sent })
+	}
+	svc.stop(t)
+	var resolved int
+	for _, text := range cliLabSlackTexts(t, w) {
+		last := text[strings.LastIndex(text, "\n")+1:]
+		switch {
+		case strings.HasPrefix(text, ":white_check_mark: *RESOLVED* · "):
+			resolved++
+			if last != "alert "+id {
+				t.Errorf("the RESOLVED message:\n%s\nwant it to end with %q", text, "alert "+id)
+			}
+		case strings.HasPrefix(text, ":memo: *CHANGED* · "):
+			if strings.HasPrefix(last, "alert ") {
+				t.Errorf("the notice of the changed file ends with %q, want no number", last)
+			}
+		case last != command:
+			t.Errorf("a Slack message ends with %q, want %q:\n%s", last, command, text)
+		}
+	}
+	if resolved != 1 {
+		t.Errorf("the receiver holds %d RESOLVED messages, want 1", resolved)
 	}
 }
 

@@ -71,6 +71,7 @@ type alertJSON struct {
 	Schema    int        `json:"schema"`
 	Type      string     `json:"type"`
 	ID        string     `json:"id"`
+	Alert     int64      `json:"alert,omitempty"` // the number that status and accept use
 	At        string     `json:"at"`
 	Event     string     `json:"event"`
 	Severity  string     `json:"severity"`
@@ -129,6 +130,7 @@ func WebhookMessage(e alert.Event) []byte {
 		Schema:    SchemaVersion,
 		Type:      "alert",
 		ID:        bodyID(a.Identity(), e.Kind.String(), strconv.FormatInt(e.At.UnixNano(), 10)),
+		Alert:     a.ID,
 		At:        jsonTime(e.At),
 		Event:     e.Kind.String(),
 		Severity:  a.Severity.String(),

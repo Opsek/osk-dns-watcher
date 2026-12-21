@@ -399,6 +399,8 @@ func TestSerialMoveStartsZoneChecks(t *testing.T) {
 		slkClockOpen,
 		"",
 		":point_right: If you did not make this change, check your DNS provider account now. If you did, run osk-dns-watcher accept.",
+		"",
+		slkNumberAccept,
 	}, slkRun{start: set, end: alert.at}, slkRun{start: begin, end: set})
 
 	next, j := svc.wait(t, "the next serial run", i+1, moved.start.Add(15*time.Second+runSerialDeadline), runRunOf(runSerialKey))
@@ -444,16 +446,16 @@ func runMoveTime(text string, first time.Time) (time.Time, error) {
 }
 
 // runZoneText checks a notice of moved serials: its headline, one line for
-// each server of the zone with its serial before and after, the action, and
-// times that frame the change made from changed to changedEnd. It gives the
-// line of the times.
+// each server of the zone with its serial before and after, the action, the
+// number with no command, and times that frame the change made from changed
+// to changedEnd. It gives the line of the times.
 func runZoneText(t *testing.T, text, n, headline, from, to string, changed, changedEnd time.Time) string {
 	t.Helper()
 	lines := strings.Split(text, "\n")
 	action := ":point_right: If you did not change the zone, find out who did; only a zone transfer shows which record changed."
-	if len(lines) != 10 || lines[0] != headline || lines[1] != "" || lines[2] != "```" || lines[5] != "```" || lines[6] != "" ||
-		lines[8] != "" || lines[9] != action {
-		t.Errorf("message:\n%s\nwant the headline %q, a code block of two lines, the times and the action", runShow(text), headline)
+	if len(lines) != 12 || lines[0] != headline || lines[1] != "" || lines[2] != "```" || lines[5] != "```" || lines[6] != "" ||
+		lines[8] != "" || lines[9] != action || lines[10] != "" || slkNumber.ReplaceAllString(lines[11], "<n>") != slkNumberOnly {
+		t.Errorf("message:\n%s\nwant the headline %q, a code block of two lines, the times, the action and the number", runShow(text), headline)
 		return ""
 	}
 	clock, _ := slkClock(t, lines[7])
@@ -551,6 +553,8 @@ func TestZoneChangedNotice(t *testing.T) {
 		slkClockClosed,
 		"",
 		":point_right: If you did not make or undo this change yourself, find out who did.",
+		"",
+		slkNumberOnly,
 	}, slkRun{start: set, end: opened.at}, slkRun{start: updated.at, end: resolved.at})
 	for _, l := range lines {
 		if strings.HasPrefix(l.text, "alert ") && strings.Contains(l.text, " record-set ") {
@@ -606,6 +610,8 @@ func TestFailingCheckReported(t *testing.T) {
 		slkClockOpen,
 		"",
 		":point_right: Find out why no server answers this machine for `corp.test. A`; until one does, a change there is not seen.",
+		"",
+		slkNumberOnly,
 	}, slkRun{start: fc.start.Add(25 * time.Second), end: opened.at}, slkRun{start: begin, end: dropped})
 
 	reset := time.Now()
@@ -624,6 +630,8 @@ func TestFailingCheckReported(t *testing.T) {
 		slkClockClosed,
 		"",
 		":point_right: If you did not make or undo this change yourself, find out who did.",
+		"",
+		slkNumberOnly,
 	}, slkRun{start: fc.start.Add(25 * time.Second), end: opened.at}, slkRun{start: reset, end: resolved.at})
 	var alerts []string
 	for _, l := range lines {

@@ -56,7 +56,7 @@ func NoticeText(n store.Notice) string {
 	if w.word != "" {
 		headline = title(w.emoji, w.word, "") + dot + fill.Replace(w.phrase)
 	}
-	return compose(headline, noticeView(n), times, w.action)
+	return compose(headline, noticeView(n), times, w.action, "")
 }
 
 func (s *Slack) Notice(n store.Notice) []byte {

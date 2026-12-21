@@ -61,27 +61,35 @@ func regTexts(t *testing.T, w *cliLabWorld, n int, deadline time.Time) []string 
 	return texts
 }
 
-// regMessage is one Slack text cut into its four parts.
+// regMessage is one Slack text of an alert cut into its five parts.
 type regMessage struct {
-	head, clock, action string
-	view                []string
+	head, clock, action, number string
+	view                        []string
 }
 
 func regSplit(t *testing.T, text string) regMessage {
 	t.Helper()
 	lines := strings.Split(text, "\n")
 	n := len(lines)
-	if n < 9 || lines[1] != "" || lines[2] != "```" || lines[n-5] != "```" || lines[n-4] != "" || lines[n-2] != "" {
-		t.Fatalf("not four parts with a code block in the second:\n%s", text)
+	if n < 11 || lines[1] != "" || lines[2] != "```" || lines[n-7] != "```" || lines[n-6] != "" || lines[n-4] != "" || lines[n-2] != "" {
+		t.Fatalf("not five parts with a code block in the second:\n%s", text)
 	}
-	return regMessage{head: lines[0], view: lines[3 : n-5], clock: lines[n-3], action: lines[n-1]}
+	return regMessage{head: lines[0], view: lines[3 : n-7], clock: lines[n-5], action: lines[n-3], number: lines[n-1]}
 }
 
 // regExpect checks the Slack text that starts with head against the view
-// and the action, and its times line against re.
+// and the action, its times line against re, and its number line. The
+// number line offers the command exactly when the action names accept.
 func regExpect(t *testing.T, text, head string, view []string, re *regexp.Regexp, action string) {
 	t.Helper()
 	m := regSplit(t, text)
+	number := slkNumberOnly
+	if strings.Contains(action, "osk-dns-watcher accept") {
+		number = slkNumberAccept
+	}
+	if got := slkNumber.ReplaceAllString(m.number, "<n>"); got != number {
+		t.Errorf("number line %q, want %q", m.number, number)
+	}
 	if m.head != head {
 		t.Errorf("headline %q, want %q", m.head, head)
 	}

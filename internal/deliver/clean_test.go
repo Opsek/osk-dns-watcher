@@ -175,7 +175,7 @@ func dlvHostileEvent(rng *rand.Rand) alert.Event {
 	kindsOfCheck := []obs.Kind{0, obs.KindDelegation, obs.KindDS, obs.KindRecords, obs.KindSerial}
 	sev := decide.Severity(1 + rng.IntN(4))
 	a := alert.Alert{
-		ID:       rng.Int64N(1000),
+		ID:       dlvAlertID(rng.Uint64()),
 		Open:     rng.IntN(2) == 0,
 		Rule:     rules[rng.IntN(len(rules))],
 		Severity: sev,
@@ -208,6 +208,16 @@ func dlvHostileEvent(rng *rand.Rand) alert.Event {
 		Was:   decide.Severity(1 + rng.IntN(4)),
 		At:    dlvRandomTime(rng),
 	}
+}
+
+// dlvAlertID makes the number of an alert from any number: 0, the number of
+// an alert that is not stored yet, for half of them, else 1 to 2^53, the
+// largest that a JSON reader keeps exactly.
+func dlvAlertID(n uint64) int64 {
+	if n%2 == 0 {
+		return 0
+	}
+	return int64(1 + n/2%(1<<53))
 }
 
 // dlvRandomTime returns a time between 2000 and 2100, in UTC or another zone.
@@ -288,13 +298,14 @@ func FuzzClean(f *testing.F) {
 }
 
 func FuzzSlackMessage(f *testing.F) {
-	f.Add(uint8(0), uint8(0), uint8(3), uint8(1), "corp.test.", "www.corp.test.", "10.53.0.99", "10.53.0.81", "", uint8(2), uint32(300))
-	f.Add(uint8(4), uint8(4), uint8(1), uint8(2), "<!channel>", "`a`.<@U123>", "a\nb\r\x00", "<https://x|y>", "*_~&", uint8(40), uint32(0))
-	f.Add(uint8(2), uint8(3), uint8(0), uint8(3), "\xff\xc3", "é.日本", strings.Repeat("`", 300), "&&&", "\n\n\n", uint8(7), uint32(4294967295))
-	f.Fuzz(func(t *testing.T, kind, rule, sev, was uint8, domain, name, text, expected, value string, lines uint8, ttl uint32) {
+	f.Add(uint8(0), uint8(0), uint8(3), uint8(1), "corp.test.", "www.corp.test.", "10.53.0.99", "10.53.0.81", "", uint8(2), uint32(300), int64(0))
+	f.Add(uint8(4), uint8(4), uint8(1), uint8(2), "<!channel>", "`a`.<@U123>", "a\nb\r\x00", "<https://x|y>", "*_~&", uint8(40), uint32(0), int64(69))
+	f.Add(uint8(2), uint8(3), uint8(0), uint8(3), "\xff\xc3", "é.日本", strings.Repeat("`", 300), "&&&", "\n\n\n", uint8(7), uint32(4294967295), int64(-1))
+	f.Fuzz(func(t *testing.T, kind, rule, sev, was uint8, domain, name, text, expected, value string, lines uint8, ttl uint32, id int64) {
 		kinds := []alert.EventKind{alert.EventOpen, alert.EventUpdate, alert.EventEscalate, alert.EventReminder, alert.EventResolve}
 		rules := []decide.Rule{decide.RuleNameServers, decide.RuleRecordSet, decide.RuleZone, decide.RuleNotCovered, decide.RuleInvalidFile}
 		a := alert.Alert{
+			ID:       dlvAlertID(uint64(id)),
 			Rule:     rules[int(rule)%len(rules)],
 			Severity: decide.Severity(1 + sev%4),
 			Peak:     decide.SeverityCritical,

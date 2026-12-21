@@ -177,6 +177,7 @@ A webhook gets a POST with `Content-Type: application/json` and a body with `"sc
   "schema": 1,
   "type": "alert",
   "id": "4f0c2a9e7b1d36584e2a0c9f1b7d3e65",
+  "alert": 35,
   "at": "2026-11-15T14:02:07Z",
   "event": "open",
   "severity": "high",
@@ -190,10 +191,11 @@ A webhook gets a POST with `Content-Type: application/json` and a body with `"sc
   "first_seen": "2026-11-15T14:02:07Z",
   "last_clean": "2026-11-15T14:01:07Z",
   "resolved": "",
-  "text": ":red_circle: *HIGH* · `www.example.com. A` changed\n\n```\nexpected   192.0.2.10\n\nnow        203.0.113.7\nseen at    ns1.example.net. (198.51.100.53)   TTL 300\n```\n\n:clock3: First seen 14:02:07 · last OK 14:01:07 · 15 Nov 2026 UTC\n\n:point_right: If you did not make this change, check your DNS provider account now."
+  "text": ":red_circle: *HIGH* · `www.example.com. A` changed\n\n```\nexpected   192.0.2.10\n\nnow        203.0.113.7\nseen at    ns1.example.net. (198.51.100.53)   TTL 300\n```\n\n:clock3: First seen 14:02:07 · last OK 14:01:07 · 15 Nov 2026 UTC\n\n:point_right: If you did not make this change, check your DNS provider account now.\n\nalert 35 · to accept: `./osk-dns-watcher accept 35`"
 }
 ```
 
+- `alert`: the number of the alert, as `status` and `accept` use it. `id` identifies the body, not the alert.
 - `event`: `open`, `update`, `escalate`, `reminder`, or `resolve`. `severity` is the severity after the event, and `was` is the severity before it. The three dangling-name alerts also end with a `resolve` that carries the `CHECK` text ([alerts.md](alerts.md#how-an-alert-ends)). An alert that ends because you removed its line gets no `resolve`. The notice of the file lists it in `lines`, with a line that starts with `closed `.
 - `rule`: `nameservers`, `record-set`, `zone`, `not-covered`, `glue`, `ds`, `gone`, `invalid-file`, `check-failing`, `zone-changed`, `disagree`, `alias-target`, `nameserver-host`, `mail-target`, `challenge`, `wildcard`, `caa`, `issuer`, `certname`, `hostnames`, `spf`, `dmarc`, `dkim`, or `mta-sts`.
 - `check.kind` is `delegation`, `ds`, `records`, `serial`, `wildcard`, `certificates`, or `policy`. It is empty for an alert about the whole domain (`invalid-file`, `zone-changed`). A `wildcard` check asks for a random name directly under `check.name`, and its `rtype` is `A`. A `policy` check fetches the MTA-STS policy file from the host `check.name`, and its `rtype` is `TXT`. A `certificates` check has an empty `rtype`.

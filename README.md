@@ -16,6 +16,8 @@ osk-dns-watcher watches the DNS of your domains from the outside and alerts you 
 > 🕒 First seen 14:02:07 · last OK 14:01:07 · 15 Nov 2026 UTC
 >
 > 👉 If you did not change the nameservers, contact your registrar now.
+>
+> alert 35 · to accept: `./osk-dns-watcher accept 35`
 
 ## Quick start
 

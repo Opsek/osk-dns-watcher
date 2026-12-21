@@ -49,7 +49,7 @@ func timText(headline string, view []string, clock, action string) string {
 // timEvent is an event of kind on an alert of rule about check, opened at
 // timOpened; LastClean is zero when lastOK is false.
 func timEvent(kind alert.EventKind, rule decide.Rule, severity decide.Severity, check obs.Key, value string, lastOK bool) alert.Event {
-	a := alert.Alert{ID: 7, Open: kind != alert.EventResolve, Rule: rule, Severity: severity, Peak: severity,
+	a := alert.Alert{Open: kind != alert.EventResolve, Rule: rule, Severity: severity, Peak: severity,
 		Check: check, Value: value, Opened: timOpened, Noticed: timOpened}
 	if lastOK {
 		a.LastClean = timLastOK

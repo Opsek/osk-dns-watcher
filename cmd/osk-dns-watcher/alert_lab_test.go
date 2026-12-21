@@ -27,6 +27,10 @@ var (
 	slkOpenFor   = regexp.MustCompile(`Open for \d+ (?:d|h|min|s)(?: \d+ (?:h|min|s))?`)
 )
 
+// slkNumber is the number of the alert in the last line of a message: the
+// other words of that line hold no digit.
+var slkNumber = regexp.MustCompile(`\d+`)
+
 // slkClock reads the times of a line of times, in the order of the line, and
 // gives the line with each time written <time>, each date <date> and the time
 // open <duration>.
@@ -131,8 +135,9 @@ func slkSlackText(t *testing.T, hook string) string {
 }
 
 // slkSameText compares a message with want, in which each time is written
-// "<time>", each date "<date>" and the time open "<duration>". The times of
-// the message must lie, in order, in the runs given, and are returned.
+// "<time>", each date "<date>", the time open "<duration>" and the number of
+// the alert "<n>". The times of the message must lie, in order, in the runs
+// given, and are returned.
 func slkSameText(t *testing.T, got string, want []string, in ...slkRun) []time.Time {
 	t.Helper()
 	var times []time.Time
@@ -141,6 +146,9 @@ func slkSameText(t *testing.T, got string, want []string, in ...slkRun) []time.T
 		if strings.HasPrefix(l, ":clock3: ") {
 			times, lines[i] = slkClock(t, l)
 		}
+	}
+	if last := len(lines) - 1; strings.HasPrefix(lines[last], "alert ") {
+		lines[last] = slkNumber.ReplaceAllString(lines[last], "<n>")
 	}
 	if len(times) != len(in) {
 		t.Errorf("the message holds %d times, want %d:\n%s", len(times), len(in), slkShow(got))
@@ -173,6 +181,8 @@ func slkNameServersOpen(n string) []string {
 		slkClockOpen,
 		"",
 		":point_right: If you did not change the nameservers, contact your registrar now. If you did, run osk-dns-watcher accept.",
+		"",
+		slkNumberAccept,
 	}
 }
 
@@ -180,6 +190,8 @@ const (
 	slkClockOpen    = ":clock3: First seen <time> · last OK <time> · <date> UTC"
 	slkClockNoClean = ":clock3: First seen <time> · no clean check before · <date> UTC"
 	slkClockClosed  = ":clock3: Open for <duration> · first seen <time> · resolved <time> · <date> UTC"
+	slkNumberAccept = "alert <n> · to accept: `./osk-dns-watcher accept <n>`"
+	slkNumberOnly   = "alert <n>"
 )
 
 var slkNameServersResolved = []string{
@@ -193,6 +205,8 @@ var slkNameServersResolved = []string{
 	slkClockClosed,
 	"",
 	":point_right: If you did not make or undo this change yourself, find out who did.",
+	"",
+	slkNumberOnly,
 }
 
 func slkNameServersFinding(n string) []string {
@@ -298,6 +312,8 @@ func TestAlertCarriesProof(t *testing.T) {
 		slkClockOpen,
 		"",
 		":point_right: If you did not make this change, check your DNS provider account now. If you did, run osk-dns-watcher accept.",
+		"",
+		slkNumberAccept,
 	}, r2, r1)
 }
 

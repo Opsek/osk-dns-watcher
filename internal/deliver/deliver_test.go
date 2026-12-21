@@ -217,6 +217,8 @@ func dlvOpen(t testing.TB, name string, sev, peak decide.Severity) alert.Event {
 
 // A notice goes to each channel whose minimum the alert's peak severity
 // reaches, in channel order; an event with no channel still makes a write.
+// The store makes the body with the channel's message, once the alert has
+// its number, so a delivery holds no body yet.
 func TestWritesFollowThePeak(t *testing.T) {
 	var channels []deliver.Channel
 	for _, sev := range []decide.Severity{decide.SeverityCritical, decide.SeverityLow, decide.SeverityHigh, decide.SeverityMedium} {
@@ -252,8 +254,13 @@ func TestWritesFollowThePeak(t *testing.T) {
 		for _, d := range w.Deliveries {
 			got = append(got, d.Channel)
 			k := slices.IndexFunc(channels, func(c deliver.Channel) bool { return c.Name() == d.Channel })
-			if k < 0 || d.Label != events[i].Label() || string(d.Body) != string(channels[k].Message(events[i])) {
-				t.Errorf("write %d to %q: label %q and body %q; want a channel's name, the event's label and the channel's message", i, d.Channel, d.Label, d.Body)
+			if k < 0 || d.Label != events[i].Label() || d.Body != nil || d.Message == nil {
+				t.Errorf("write %d to %q: label %q, body %q, message set %t; want a channel's name, the event's label, no body and a message",
+					i, d.Channel, d.Label, d.Body, d.Message != nil)
+				continue
+			}
+			if m := d.Message(events[i]); string(m) != string(channels[k].Message(events[i])) {
+				t.Errorf("write %d to %q: message %q, want the channel's message", i, d.Channel, m)
 			}
 		}
 		if !slices.Equal(got, want[i]) {

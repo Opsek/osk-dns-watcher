@@ -6,12 +6,13 @@ Run the commands on this page, such as `accept` and `validate`, in `osk-dns-watc
 
 ## How an alert looks
 
-A message has four parts, in this order:
+A message has five parts, in this order:
 
 1. The headline.
 2. A block that shows what the file expects under `expected`, what the servers give under `now`, and which servers gave it under `seen at`. A server that gives the same value later sends no message, but the alert keeps it, and a later message names it under `seen at`.
 3. The times.
 4. What to do.
+5. The alert number: `alert <n>`. When `accept` can act on the alert, the line also holds the command to copy: `./osk-dns-watcher accept <n>`. An end message shows the number only. A notice (`TEST`, `DOWN`, `CHANGED`) has no number.
 
 The [README](../README.md) shows a full message.
 

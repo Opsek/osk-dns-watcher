@@ -87,6 +87,7 @@ type wbhAlert struct {
 	Schema    int       `json:"schema"`
 	Type      string    `json:"type"`
 	ID        string    `json:"id"`
+	Alert     int64     `json:"alert,omitempty"`
 	At        string    `json:"at"`
 	Event     string    `json:"event"`
 	Severity  string    `json:"severity"`
@@ -114,9 +115,15 @@ type wbhNotice struct {
 	Text   string   `json:"text"`
 }
 
-func wbhAlertKeys(seen int) []string {
-	keys := []string{"schema", "type", "id", "at", "event", "severity", "was", "rule",
-		"check", "check.kind", "check.domain", "check.name", "check.rtype", "expected", "seen"}
+// wbhAlertKeys are the keys of the body of an alert with the number id and
+// seen servers. An alert with no number has no key alert.
+func wbhAlertKeys(id int64, seen int) []string {
+	keys := []string{"schema", "type", "id"}
+	if id != 0 {
+		keys = append(keys, "alert")
+	}
+	keys = append(keys, "at", "event", "severity", "was", "rule",
+		"check", "check.kind", "check.domain", "check.name", "check.rtype", "expected", "seen")
 	for range seen {
 		keys = append(keys, "seen[].server", "seen[].address", "seen[].text", "seen[].ttl")
 	}
@@ -216,7 +223,7 @@ func wbhValueLines(v string) []string {
 func wbhWantAlert(e alert.Event) wbhAlert {
 	a, k := e.Alert, e.Alert.Check
 	w := wbhAlert{
-		Schema: 1, Type: "alert", ID: wbhID(a.Identity(), e.Kind.String(), wbhNanos(e.At)), At: wbhTime(e.At),
+		Schema: 1, Type: "alert", ID: wbhID(a.Identity(), e.Kind.String(), wbhNanos(e.At)), Alert: a.ID, At: wbhTime(e.At),
 		Event: e.Kind.String(), Severity: a.Severity.String(), Was: e.Was.String(), Rule: a.Rule.String(),
 		Check: wbhCheck{Domain: dlvClean(k.Domain.Lower().String(), 100), Name: dlvClean(k.Name.Lower().String(), 100),
 			Rtype: dlvClean(k.Type.String(), 20)},
@@ -292,7 +299,7 @@ func wbhAlertFault(e alert.Event) string {
 	}
 	var got wbhAlert
 	want := wbhWantAlert(e)
-	if fault := wbhShapeFault(body, wbhAlertKeys(len(want.Seen)), &got); fault != "" {
+	if fault := wbhShapeFault(body, wbhAlertKeys(want.Alert, len(want.Seen)), &got); fault != "" {
 		return fault
 	}
 	if !wbhHexID.MatchString(got.ID) {
@@ -487,6 +494,32 @@ func TestWebhookBodiesOfTheGateExample(t *testing.T) {
 	}
 }
 
+// A stored alert adds two things to the body of the gate example: the key
+// alert right after the id, and the number line at the end of the text.
+func TestWebhookBodyCarriesTheAlertNumber(t *testing.T) {
+	resolved := time.Date(2026, 11, 11, 14, 9, 41, 0, time.UTC)
+	for _, c := range []struct {
+		kind alert.EventKind
+		line string
+	}{
+		{alert.EventOpen, "alert 35 · to accept: `./osk-dns-watcher accept 35`"},
+		{alert.EventResolve, "alert 35"},
+	} {
+		e := wbhGateEvent(t)
+		if c.kind == alert.EventResolve {
+			e.Kind, e.Alert.Open, e.Alert.Resolved, e.At = alert.EventResolve, false, resolved, resolved
+		}
+		unnumbered := deliver.WebhookMessage(e)
+		id := wbhBodyID(t, unnumbered)
+		want := strings.Replace(string(unnumbered), `"id":"`+id+`",`, `"id":"`+id+`","alert":35,`, 1)
+		want = strings.TrimSuffix(want, `"}`) + `\n\n` + c.line + `"}`
+		e.Alert.ID = 35
+		if got := deliver.WebhookMessage(e); string(got) != want {
+			t.Errorf("%v body:\n%s\nwant:\n%s", c.kind, got, want)
+		}
+	}
+}
+
 // wbhRecordSetEvent is an event of a record-set alert as Transition makes
 // it, with two servers, one of them without a name or an address, names in
 // mixed case, and times east of UTC with fractions of a second.
@@ -495,7 +528,7 @@ func wbhRecordSetEvent(t *testing.T, kind alert.EventKind) alert.Event {
 		alert.EventEscalate: decide.SeverityMedium, alert.EventReminder: decide.SeverityHigh, alert.EventResolve: decide.SeverityHigh}
 	e := alert.Event{
 		Kind: kind,
-		Alert: alert.Alert{ID: 7, Open: kind != alert.EventResolve, Rule: decide.RuleRecordSet,
+		Alert: alert.Alert{Open: kind != alert.EventResolve, Rule: decide.RuleRecordSet,
 			Severity: decide.SeverityHigh, Peak: decide.SeverityCritical,
 			Check:    obs.RecordsKey(dlvName(t, "Corp.TEST."), dlvName(t, "WWW.corp.test."), dnswire.TypeA),
 			Expected: "10.53.0.81", Value: "10.53.0.11:53 ns1.corp.test. 10.53.0.99\n- - none", Lines: dlvLines(t),
@@ -603,7 +636,7 @@ func TestWebhookBodyOfDomainAlert(t *testing.T) {
 	}
 	body := deliver.WebhookMessage(e)
 	var got wbhAlert
-	if fault := wbhShapeFault(body, wbhAlertKeys(0), &got); fault != "" {
+	if fault := wbhShapeFault(body, wbhAlertKeys(0, 0), &got); fault != "" {
 		t.Fatal(fault)
 	}
 	want := wbhAlert{

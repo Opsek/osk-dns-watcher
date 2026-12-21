@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,7 +48,50 @@ var (
 	dlvSpans = map[decide.Rule]int{
 		decide.RuleNameServers: 1, decide.RuleRecordSet: 1, decide.RuleZone: 2, decide.RuleNotCovered: 3, decide.RuleInvalidFile: 1,
 	}
+	// dlvAccepted are the rules whose alert the accept command can act on.
+	dlvAccepted = []decide.Rule{decide.RuleNameServers, decide.RuleDS, decide.RuleRecordSet, decide.RuleNotCovered,
+		decide.RuleZone, decide.RuleCAA, decide.RuleCertName, decide.RuleHostnames,
+		decide.RuleSPF, decide.RuleDMARC, decide.RuleDKIM, decide.RuleMTASTS}
 )
+
+// dlvAllRules lists every rule: a number past the last rule has no word of
+// its own and prints as rule<n>.
+func dlvAllRules() []decide.Rule {
+	var rules []decide.Rule
+	for r := decide.Rule(1); !strings.HasPrefix(r.String(), "rule"); r++ {
+		rules = append(rules, r)
+	}
+	return rules
+}
+
+// dlvNumberLine is the last line of the text of e: the alert's number, and
+// the command to copy for a rule that accept acts on, except on a resolve.
+// An alert with no number has no such line.
+func dlvNumberLine(e alert.Event) string {
+	if e.Alert.ID == 0 {
+		return ""
+	}
+	n := strconv.FormatInt(e.Alert.ID, 10)
+	if e.Kind != alert.EventResolve && slices.Contains(dlvAccepted, e.Alert.Rule) {
+		return "alert " + n + " · to accept: `./osk-dns-watcher accept " + n + "`"
+	}
+	return "alert " + n
+}
+
+// dlvFourParts checks that text ends with the number line of e, after one
+// empty line, and gives the four parts before it, which the other checks
+// read. The text of an alert with no number is the four parts.
+func dlvFourParts(e alert.Event, text string) (string, string) {
+	line := dlvNumberLine(e)
+	if line == "" {
+		return text, ""
+	}
+	parts, ok := strings.CutSuffix(text, "\n\n"+line)
+	if !ok {
+		return text, fmt.Sprintf("the text does not end with %q:\n%s", line, text)
+	}
+	return parts, ""
+}
 
 const (
 	dlvResolveAction = "If you did not make or undo this change yourself, find out who did."
@@ -283,6 +327,10 @@ func dlvSlackText(e alert.Event) string {
 	} else {
 		clock = dlvClockLine("First seen ", a.Opened, dlvDot+"last OK ", a.LastClean)
 	}
+	// The number line follows the action and, like it, is never cut.
+	if line := dlvNumberLine(e); line != "" {
+		action += "\n\n" + line
+	}
 	return dlvAssemble(head+dlvDot+phrase, view, clock, ":point_right: "+action)
 }
 
@@ -330,17 +378,21 @@ func dlvMessageFault(e alert.Event) string {
 	if fault := dlvOctetFault(text); fault != "" {
 		return fault
 	}
+	parts, fault := dlvFourParts(e, text)
+	if fault != "" {
+		return fault
+	}
 	spans := 1
 	if e.Kind != alert.EventResolve {
 		spans = dlvSpans[e.Alert.Rule]
 	}
-	if got := strings.Count(text, "`"); got != 6+2*spans {
-		return fmt.Sprintf("%d backticks, want %d", got, 6+2*spans)
+	if got := strings.Count(parts, "`"); got != 6+2*spans {
+		return fmt.Sprintf("%d backticks before the number line, want %d", got, 6+2*spans)
 	}
 	// By position: headline, empty line, fence, view, fence, empty line,
 	// times, empty line, action. Data from DNS cannot hold LF after Clean, so
 	// each view line is one line.
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(parts, "\n")
 	n := len(lines)
 	fence := -1
 	for i := 3; i < n && fence < 0; i++ {
@@ -501,7 +553,7 @@ func TestSlackTextForEachKindAndRule(t *testing.T) {
 		for _, k := range kinds {
 			e := alert.Event{
 				Kind: k.kind,
-				Alert: alert.Alert{ID: 7, Open: k.kind != alert.EventResolve, Rule: r.rule,
+				Alert: alert.Alert{Open: k.kind != alert.EventResolve, Rule: r.rule,
 					Severity: decide.SeverityHigh, Peak: decide.SeverityCritical, Check: r.check,
 					Expected: r.expected, Value: "line 3: want a type after the name", Lines: dlvLines(t),
 					Opened: dlvOpened, LastClean: dlvLastClean, Noticed: dlvNoticed},
@@ -521,6 +573,44 @@ func TestSlackTextForEachKindAndRule(t *testing.T) {
 			}
 			if got := dlvSlackText(e); got != want {
 				t.Errorf("the reference text of this test is wrong for %v %v:\n%s", k.kind, r.rule, got)
+			}
+		}
+	}
+}
+
+// Every message of a stored alert ends with its number, and while accept can
+// act on the alert, with the command to copy. The parts before it are those
+// of the same alert with no number, octet for octet.
+func TestSlackTextEndsWithTheAlertNumber(t *testing.T) {
+	const command = "alert 35 · to accept: `./osk-dns-watcher accept 35`"
+	kinds := []alert.EventKind{alert.EventOpen, alert.EventUpdate, alert.EventEscalate, alert.EventReminder, alert.EventResolve}
+	for _, r := range dlvAllRules() {
+		for _, kind := range kinds {
+			e := dlvRecordSetEvent(t, kind, decide.SeverityHigh, dlvLines(t))
+			e.Alert.Rule = r
+			unnumbered := deliver.SlackText(e)
+			e.Alert.ID = 35
+			want := "alert 35"
+			if kind != alert.EventResolve && slices.Contains(dlvAccepted, r) {
+				want = command
+			}
+			if got := deliver.SlackText(e); got != unnumbered+"\n\n"+want {
+				t.Errorf("%v %v:\n%s\nwant the text with no number, then:\n\n%s", kind, r, got, want)
+			}
+		}
+	}
+}
+
+// The command is offered for exactly the rules whose action names accept.
+func TestCanAcceptMatchesTheAction(t *testing.T) {
+	for _, r := range dlvAllRules() {
+		for _, kind := range []alert.EventKind{alert.EventOpen, alert.EventUpdate, alert.EventEscalate, alert.EventReminder} {
+			e := dlvRecordSetEvent(t, kind, decide.SeverityHigh, dlvLines(t))
+			e.Alert.Rule = r
+			lines := strings.Split(deliver.SlackText(e), "\n")
+			action := lines[len(lines)-1]
+			if names := strings.Contains(action, "osk-dns-watcher accept"); names != deliver.CanAccept(r) {
+				t.Errorf("%v %v: CanAccept is %t, and the action %q names accept: %t", kind, r, deliver.CanAccept(r), action, names)
 			}
 		}
 	}

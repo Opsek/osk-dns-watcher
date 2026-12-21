@@ -107,7 +107,7 @@ DNS gives no list of DKIM selectors, so `init` does not guess them. Add the line
 
 ### `accept`
 
-When an alert reports a change that you made, `accept` writes the line for you. It needs the id that `status` shows:
+When an alert reports a change that you made, `accept` writes the line for you. It needs the id that each alert message and `status` show:
 
 ```sh
 ./osk-dns-watcher accept 42

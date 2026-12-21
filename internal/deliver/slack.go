@@ -362,24 +362,58 @@ func SlackText(e alert.Event) string {
 		link = " The certificate: https://crt.sh/?sha256=" + c.sha256
 	}
 	fill := fields(k, domains)
-	return compose(headline(e)+dot+fill.Replace(phrase), view(e, w.now), times(e), fill.Replace(action)+pointing+link)
+	return compose(headline(e)+dot+fill.Replace(phrase), view(e, w.now), times(e), fill.Replace(action)+pointing+link, numberLine(e))
 }
 
-// compose joins the four parts, each set apart by one empty line. When the
-// text is over maxText, lines go from the end of the view, which then ends
-// with a cut line; the other parts are never cut.
-func compose(headline string, view []string, times, action string) string {
-	text := assemble(headline, view, times, action)
+// CanAccept tells the rules whose alert the accept command can act on: each
+// compares one line of the file with what the servers or the certificates
+// show.
+func CanAccept(r decide.Rule) bool {
+	switch r {
+	case decide.RuleNameServers, decide.RuleDS, decide.RuleRecordSet, decide.RuleNotCovered, decide.RuleZone,
+		decide.RuleCAA, decide.RuleCertName, decide.RuleHostnames,
+		decide.RuleSPF, decide.RuleDMARC, decide.RuleDKIM, decide.RuleMTASTS:
+		return true
+	case decide.RuleInvalidFile, decide.RuleCheckFailing, decide.RuleZoneChanged, decide.RuleGlue, decide.RuleGone,
+		decide.RuleDisagree, decide.RuleAliasTarget, decide.RuleNameServerHost, decide.RuleMailTarget,
+		decide.RuleChallenge, decide.RuleWildcard, decide.RuleIssuer:
+	}
+	return false
+}
+
+// numberLine gives the alert's number, which status and accept use, and the
+// command to copy while accept can act on the alert. An alert that is not
+// stored yet has no number and no line.
+func numberLine(e alert.Event) string {
+	if e.Alert.ID == 0 {
+		return ""
+	}
+	n := strconv.FormatInt(e.Alert.ID, 10)
+	if e.Kind != alert.EventResolve && CanAccept(e.Alert.Rule) {
+		return "alert " + n + dot + "to accept: `./osk-dns-watcher accept " + n + "`"
+	}
+	return "alert " + n
+}
+
+// compose joins the parts, each set apart by one empty line; a notice has no
+// number line. When the text is over maxText, lines go from the end of the
+// view, which then ends with a cut line; the other parts are never cut.
+func compose(headline string, view []string, times, action, number string) string {
+	text := assemble(headline, view, times, action, number)
 	for len(text) > maxText && len(view) > 0 {
 		view = view[:len(view)-1]
-		text = assemble(headline, append(slices.Clone(view), cutLine), times, action)
+		text = assemble(headline, append(slices.Clone(view), cutLine), times, action, number)
 	}
 	return text
 }
 
-func assemble(headline string, view []string, times, action string) string {
+func assemble(headline string, view []string, times, action, number string) string {
 	block := strings.Join(slices.Concat([]string{"```"}, view, []string{"```"}), "\n")
-	return strings.Join([]string{headline, block, times, ":point_right: " + action}, "\n\n")
+	parts := []string{headline, block, times, ":point_right: " + action}
+	if number != "" {
+		parts = append(parts, number)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // fields fills the placeholders of a wording. A Replacer scans only the

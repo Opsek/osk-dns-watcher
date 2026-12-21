@@ -104,7 +104,7 @@ func emlwValue(lines []alert.Line, words []string) string {
 
 func emlwEvent(t testing.TB, kind alert.EventKind, c emlwCase, lines []alert.Line, words []string) alert.Event {
 	a := alert.Alert{
-		ID: 4, Open: kind != alert.EventResolve, Rule: c.rule, Severity: decide.SeverityMedium, Peak: decide.SeverityMedium,
+		Open: kind != alert.EventResolve, Rule: c.rule, Severity: decide.SeverityMedium, Peak: decide.SeverityMedium,
 		Check:    obs.RecordsKey(dlvName(t, "corp.test."), dlvName(t, c.owner), dnswire.TypeTXT),
 		Expected: c.expected, Lines: lines, Value: emlwValue(lines, words),
 		Opened: dlvOpened, LastClean: dlvLastClean, Noticed: dlvNoticed,
@@ -425,7 +425,7 @@ func emlwFault(e alert.Event, c emlwCase, words int) string {
 	if fault := dngFault(e, spans); fault != "" {
 		return fault
 	}
-	text := deliver.SlackText(e)
+	text, _ := dlvFourParts(e, deliver.SlackText(e))
 	lines := strings.Split(text, "\n")
 	headline, view := lines[0], lines[3:len(lines)-5]
 	// What follows the name in the phrase: " changed", or the words' phrase.

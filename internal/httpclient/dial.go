@@ -66,8 +66,10 @@ func guardedDial(permit func(netip.Addr) bool) func(ctx context.Context, network
 		for _, ip := range ips {
 			// The resolver gives an IPv4 address of /etc/hosts or of a literal
 			// in the IPv4-mapped form, and a dial of that form goes to the IPv4
-			// address: judge and dial the address that is really used.
-			ip = ip.Unmap()
+			// address: judge and dial the address that is really used. A
+			// resolver may keep the zone of a literal: permit judges an
+			// address by its number, so the zone goes before the question.
+			ip = ip.Unmap().WithZone("")
 			if !permit(ip) {
 				if !refused.IsValid() {
 					refused = ip

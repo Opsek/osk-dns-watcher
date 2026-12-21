@@ -177,8 +177,9 @@ copy from somewhere else can carry another key and a `start.sh` that checks
 nothing. After the first install, `start.sh update` trusts only the key of
 the installed release.
 
-The first release has one signing key. The owner publishes its fingerprint
-in one place, the release page of the repository. That page belongs to the
+The owner has two signing keys, and one of them signs a release. The owner
+publishes both fingerprints in one place, the release page of the
+repository. That page belongs to the
 same account as the repository. So the comparison protects against a wrong
 copy from elsewhere, such as a mirror, a fork, or a bad network path. It
 does not protect against someone who controls the account itself.
@@ -271,10 +272,11 @@ image-digest linux/arm64 sha256:<hex>
 
 The owner's keys are the lines of `release/allowed_signers`. Each line has
 the signer `osk-dns-watcher-release` and the namespaces `file,git`. The
-namespace `file` is for `SHA256SUMS`, and `git` is for the tags. The first
-release has one key and no backup. If that key is lost, installed copies
-cannot verify a later release, and users must move to a new key by a fresh
-install.
+namespace `file` is for `SHA256SUMS`, and `git` is for the tags. The
+release 0.1.0 has one key. From 0.1.1, the file has two keys, and one of
+them is the backup. If every key that an installed copy trusts is lost,
+that copy cannot verify a later release, and its user must move to a new
+key by a fresh install.
 
 A change of keys follows these rules:
 

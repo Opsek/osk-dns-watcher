@@ -140,6 +140,6 @@ These limits hold when the config turns on the certificate logs.
 - The Docker log of the service has no size limit unless the Docker daemon sets one.
 - An update needs the network. Git fetches the tags, and the build pulls the base images.
 - The image holds Alpine and its CA certificates as of the release. The program holds the SQLite of the release. A fix in any of them needs a new release. The vulnerability scan of the release covers only Go code, not SQLite's own C code.
-- The first release has one signing key. If the owner loses it, installed copies cannot verify a later release, as [Keys](install.md#keys) explains.
+- A copy at release 0.1.0 trusts one signing key, and a later copy trusts two. If the owner loses every key that your copy trusts, your copy cannot verify a later release, as [Keys](install.md#keys) explains.
 - Old Compose versions without `up --wait`, Windows with WSL 2, rootless Docker, and Podman are not tested.
 - The service sends many small queries to each nameserver address. How providers treat that load is not measured.

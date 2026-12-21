@@ -130,7 +130,7 @@ You need these programs:
 
 A first install trusts the place that the copy came from. The key file `release/allowed_signers` and `start.sh`, which checks with that key file, both come with the copy. After that, `start.sh update` trusts only the key of the installed release.
 
-The first release has one signing key. The owner publishes its fingerprint in one place, the release page of the repository. A comparison with that fingerprint protects you against a wrong copy from elsewhere, such as a mirror, a fork, or a bad network path. That page belongs to the same account as the repository, so the comparison does not protect you against someone who controls the account itself. In a copy, this command prints the fingerprints of the keys of `release/allowed_signers`:
+The owner has two signing keys. One key signs the releases, and the other is the backup key. The owner publishes both fingerprints in one place, the release page of the repository. A comparison with those fingerprints protects you against a wrong copy from elsewhere, such as a mirror, a fork, or a bad network path. That page belongs to the same account as the repository, so the comparison does not protect you against someone who controls the account itself. In a copy, this command prints the fingerprints of the keys of `release/allowed_signers`:
 
 ```sh
 awk '{ for (i = 1; i < NF; i++) if ($i ~ /^(sk-)?(ssh|ecdsa)-/) { print $i, $(i + 1); break } }' release/allowed_signers | ssh-keygen -lf -
@@ -173,7 +173,7 @@ When the tag is a release tag, the script prints the commit of the tag. A releas
 
 The owner signs releases with an SSH key held on a hardware key. Each key is a line of `release/allowed_signers`, with the signer `osk-dns-watcher-release` and the namespaces `file,git`.
 
-The first release has one signing key and no backup key. If the owner loses that key, installed copies cannot verify a later release. The owner will then say on the release page how to move to a new key by a fresh install.
+From release 0.1.1, the key file has two keys. One key signs the releases, and the other is the backup key. If the owner loses one key, the other key signs the later releases, and your copy verifies them. A copy at release 0.1.0 trusts only the first key until it updates. If the owner loses every key that your copy trusts, your copy cannot verify a later release. The owner will then say on the release page how to move to a new key by a fresh install.
 
 - `start.sh update` checks a new release with the keys of the installed release. Then the `start.sh` of the new release checks it again with its own keys. So a new key reaches your copy only through a release that a key you already trust signed.
 - A release that deletes the line of a key retires that key. A copy that has updated past that release no longer trusts the key.

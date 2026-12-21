@@ -6,7 +6,7 @@
 # of a release, with the release folder as the build context; release/image.sh
 # builds it with --target release, which fails on any other name.
 
-FROM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS build
 # No versions: Alpine keeps only the newest revision of a package, so a pin
 # would break a first build on the day a new one is published.
 RUN apk add --no-cache gcc binutils musl-dev

@@ -40,7 +40,7 @@ The command first builds the build container `osk-gate:<checksum of dev/gate/Doc
 ```sh
 $ out/osk-dns-watcher-linux-amd64 version
 osk-dns-watcher 0.0.0-dev
-go 1.27.4
+go 1.27.5
 sqlite 3.54.1
 ```
 

@@ -1,6 +1,6 @@
 # The one image of the DNS lab: BIND 9 for root, tld, ns1 and ns2, Unbound for
 # resolver and liar, the tools of the runner, and the webhook receiver.
-FROM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS receiver
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS receiver
 COPY receiver.go /src/
 RUN cd /src && CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /receiver receiver.go
 

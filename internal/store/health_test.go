@@ -390,3 +390,27 @@ func TestHealthProperty(t *testing.T) {
 		}
 	}
 }
+
+// A row that the fold of Slack holds has no attempt and a next try at most a
+// minute ahead. It counts as pending, and its channel neither fails nor is
+// stuck, until a minute after the hold ends.
+func TestHealthOfAHeldRow(t *testing.T) {
+	s := stoOpen(t, stoDir(t))
+	ntcRows(t, s, ntcRowDef{channel: "slack", created: ntcNow.Add(-50 * time.Second)})
+	var id int64
+	if err := s.db.QueryRow("SELECT max(id) FROM delivery").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	until := ntcNow.Add(10 * time.Second)
+	if err := s.Hold([]int64{id}, until); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	for _, at := range []time.Time{ntcNow, until, until.Add(stuckAfter)} {
+		if got, want := ntcChannels(ntcHealth(t, s, at, "slack")), "slack pending 1 failing false reason \"\"\n"; got != want {
+			t.Errorf("Health at %v of a row held to %v:\n%s\nwant\n%s", at, until, got, want)
+		}
+	}
+	if got := ntcChannels(ntcHealth(t, s, until.Add(stuckAfter+time.Nanosecond), "slack")); got != "slack pending 1 failing true reason \"\"\n" {
+		t.Errorf("Health a minute and 1ns after the hold ended:\n%s\nwant the channel stuck", got)
+	}
+}

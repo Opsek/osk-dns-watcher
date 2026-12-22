@@ -441,6 +441,7 @@ func TestStartRefusesRootForEveryCommandButVersion(t *testing.T) {
 		{"status", "--config", cfg},
 		{"watch", "--config", cfg},
 		{"accept", "--config", cfg, "1"},
+		{"show", "--config", cfg, "1"},
 		{"test-alert", "--config", cfg},
 		{"version", "extra"},
 		{"other"},
@@ -485,6 +486,7 @@ func TestRunDispatchesTheReadingCommands(t *testing.T) {
 		{[]string{"status", "--config", missing}, "osk-dns-watcher status --config <file> [--json]"},
 		{[]string{"watch", "--config", missing}, "osk-dns-watcher watch --config <file> [--json]"},
 		{[]string{"accept", "--config", missing, "1"}, "osk-dns-watcher accept --config <file> [--write <code>] [--json] <alert id>"},
+		{[]string{"show", "--config", missing, "1"}, "osk-dns-watcher show --config <file> [--json] <alert id>"},
 		{[]string{"test-alert", "--config", missing}, "osk-dns-watcher test-alert --config <file> [--json]"},
 	} {
 		code, out, errOut := expWithin(t, 5*time.Second, func() (int, string, string) { return transportRun(c.args...) })

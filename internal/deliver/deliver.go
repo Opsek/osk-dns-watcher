@@ -206,15 +206,29 @@ func passChannel(ctx context.Context, s *store.Store, c Channel, now time.Time) 
 		if ctx.Err() != nil {
 			return made, ctx.Err()
 		}
-		o := c.Send(ctx, r.Body)
-		if o.Status == 0 && ctx.Err() != nil {
-			return made, ctx.Err()
-		}
-		d := Next(r, o, now)
-		made = append(made, Attempt{Channel: c.Name(), Row: r, Outcome: o, Done: d})
-		if err := s.Record(r.ID, d); err != nil {
+		tried, err := sendMessage(ctx, s, c, r.Body, []store.Row{r}, now)
+		made = append(made, tried...)
+		if err != nil {
 			return made, err
 		}
 	}
 	return made, nil
+}
+
+// sendMessage sends body once for the rows that it carries, and records the
+// outcome at each of them in one transaction. A send that ctx cut is no
+// attempt: it gives no Attempt and records nothing.
+func sendMessage(ctx context.Context, s *store.Store, c Channel, body []byte, rows []store.Row, now time.Time) ([]Attempt, error) {
+	o := c.Send(ctx, body)
+	if o.Status == 0 && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	var made []Attempt
+	ids := make([]int64, len(rows))
+	ds := make([]store.Done, len(rows))
+	for i, r := range rows {
+		ids[i], ds[i] = r.ID, Next(r, o, now)
+		made = append(made, Attempt{Channel: c.Name(), Row: r, Outcome: o, Done: ds[i]})
+	}
+	return made, s.RecordAll(ids, ds)
 }

@@ -166,6 +166,8 @@ The service sends each message to each channel as an HTTPS POST. The history kee
 - A 408, 429, or 5xx status, or no answer, means that the service tries again. The first wait is 10 seconds. Each later wait is twice as long, up to 1 hour. After a 429, the wait is at least the `Retry-After` of the answer, up to 1 hour. The service gives up after 30 attempts.
 - Any other 3xx or 4xx status means that the service gives up at once, because a refused URL or body does not change.
 
+Slack groups the LOW and MEDIUM alerts and the end messages of one domain that come within 60 seconds into one message. See [Several alerts of one domain](alerts.md#several-alerts-of-one-domain). A webhook gets each event alone and at once.
+
 `status` shows a channel that fails. The log of the service has a line for each attempt.
 
 ## Webhooks
@@ -289,7 +291,7 @@ From any folder, `deploy/osk-dns-watcher` runs the program inside the running se
 ./osk-dns-watcher accept --write <code> 42
 ```
 
-- For `run`, `validate`, `status`, `watch`, `accept`, `test-alert`, `init`, and `doctor`, it adds `--config /data/config.json` unless the arguments name a config. That file is the config that `start.sh` writes. Every argument passes unchanged.
+- For `run`, `validate`, `status`, `watch`, `accept`, `show`, `test-alert`, `init`, and `doctor`, it adds `--config /data/config.json` unless the arguments name a config. That file is the config that `start.sh` writes. Every argument passes unchanged.
 - A file name is a path inside the container. The working folder there is `/data`, so `check --expect example.com.expect` reads `/data/example.com.expect`.
 - When both its input and its output are a terminal, the command gets a terminal too. The command can then ask questions, and Ctrl-C reaches it. Its output can be piped.
 - The long form still works. With the image, whose folder has no such script, use the long form, for example `docker compose exec watcher osk-dns-watcher status --config /data/config.json`.
@@ -307,6 +309,7 @@ osk-dns-watcher validate --config <file> [--json]
 osk-dns-watcher status --config <file> [--json]
 osk-dns-watcher watch --config <file> [--json]
 osk-dns-watcher accept --config <file> [--write <code>] [--json] <alert id>
+osk-dns-watcher show --config <file> [--json] <alert id>
 osk-dns-watcher test-alert --config <file> [--json]
 osk-dns-watcher init --config <file> [--root-server <address>]... [--extra-range <prefix>]...
 osk-dns-watcher doctor --config <file> [--json]
@@ -324,6 +327,7 @@ osk-dns-watcher doctor --config <file> [--json]
 | `status` | Says whether the service is healthy (exit 0) or not (exit 1), and lists the open alerts with their ids. |
 | `watch` | Prints alerts and notices as they happen. |
 | `accept` | Prints the line that makes the value of an open alert expected. With `--write <code>`, it writes the line ([expectations.md](expectations.md#accept)). |
+| `show` | Prints the full Slack text of one alert as it is now. With `--json`, it prints the webhook body. It exits 1 when the store has no such alert. |
 | `test-alert` | Asks the running service to send a test message to every channel, and prints what each did. |
 | `init` | Asks the setup questions and writes the config ([expectations.md](expectations.md#what-init-asks-and-writes)). `start.sh` runs it. |
 | `doctor` | Checks the network path to the root servers, the config, the rights of the files, DNS, each channel, and the clock, and says what to fix. To check a channel, it sends a test message. |

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/Opsek/osk-dns-watcher/internal/decide"
 )
 
 type RowState uint8
@@ -28,7 +30,8 @@ func (r RowState) String() string {
 	return "row" + strconv.Itoa(int(r))
 }
 
-// Row is one pending delivery.
+// Row is one pending delivery. Alert, Domain, Kind and Severity are those of
+// the row's event and its alert; they are zero for the row of a notice.
 type Row struct {
 	ID             int64
 	Channel, Label string
@@ -36,6 +39,10 @@ type Row struct {
 	Attempts       int
 	Created        time.Time
 	NextAt         time.Time
+	Alert          int64
+	Domain         string
+	Kind           string // "open", "update", "escalate", "reminder" or "resolve"
+	Severity       decide.Severity
 }
 
 // Done is the outcome of one attempt at a row.
@@ -55,8 +62,12 @@ const maxWait = time.Hour
 // Due gives the pending rows of channel whose next attempt is not after now,
 // or more than maxWait after it, by id.
 func (s *Store) Due(channel string, now time.Time) ([]Row, error) {
-	rows, err := s.db.Query(`SELECT id, label, body, attempts, created, next_at FROM delivery
-		WHERE channel = ? AND state = 'pending' AND (next_at <= ? OR next_at > ?) ORDER BY id`,
+	rows, err := s.db.Query(`SELECT delivery.id, delivery.label, delivery.body, delivery.attempts, delivery.created,
+		delivery.next_at, coalesce(event.alert, 0), coalesce(alert.domain, ''), coalesce(event.kind, ''),
+		coalesce(event.severity, 0)
+		FROM delivery LEFT JOIN event ON event.id = delivery.event LEFT JOIN alert ON alert.id = event.alert
+		WHERE delivery.channel = ? AND delivery.state = 'pending' AND (delivery.next_at <= ? OR delivery.next_at > ?)
+		ORDER BY delivery.id`,
 		channel, nanos(now), nanos(now.Add(maxWait)))
 	if err != nil {
 		return nil, wrap(err)
@@ -65,7 +76,8 @@ func (s *Store) Due(channel string, now time.Time) ([]Row, error) {
 	for rows.Next() {
 		r := Row{Channel: channel}
 		var created, next int64
-		if err := rows.Scan(&r.ID, &r.Label, &r.Body, &r.Attempts, &created, &next); err != nil {
+		if err := rows.Scan(&r.ID, &r.Label, &r.Body, &r.Attempts, &created, &next,
+			&r.Alert, &r.Domain, &r.Kind, &r.Severity); err != nil {
 			return nil, wrap(errors.Join(err, rows.Close()))
 		}
 		r.Created, r.NextAt = fromNanos(created), fromNanos(next)
@@ -89,6 +101,38 @@ func (s *Store) Record(id int64, d Done) error {
 		return wrap(errors.Join(err, tx.Rollback()))
 	}
 	return wrap(tx.Commit())
+}
+
+// RecordAll writes ds[i], the outcome of one message, at each pending row
+// ids[i] that the message carried, all or nothing: a crash can then repeat
+// only the whole message.
+func (s *Store) RecordAll(ids []int64, ds []Done) error {
+	if len(ids) != len(ds) {
+		return fmt.Errorf("store: %d rows and %d outcomes", len(ids), len(ds))
+	}
+	return s.inTx(func(tx *sql.Tx) error {
+		for i, id := range ids {
+			if err := record(tx, id, ds[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Hold sets the next attempt of the rows ids to until. Only a pending row
+// that was never tried moves: a row that failed keeps the wait of its
+// failures.
+func (s *Store) Hold(ids []int64, until time.Time) error {
+	return s.inTx(func(tx *sql.Tx) error {
+		for _, id := range ids {
+			_, err := tx.Exec("UPDATE delivery SET next_at = ? WHERE id = ? AND state = 'pending' AND attempts = 0", nanos(until), id)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func record(tx *sql.Tx, id int64, d Done) error {

@@ -37,6 +37,29 @@ The end message of an alert starts with ✅ **RESOLVED** or ⚠️ **CHECK**. Se
 
 A channel gets the messages of an alert when the highest severity of the alert reaches the channel's `min_severity`. A webhook gets the same text in signed JSON, as [Webhooks](config.md#webhooks) in config.md describes. The service sends each emoji as a Slack emoji code, such as `:rotating_light:`, which Slack shows as the emoji.
 
+## Several alerts of one domain
+
+Slack puts the LOW and MEDIUM alerts and the end messages (`RESOLVED`, `CHECK`) of one domain that come within 60 seconds into one message.
+
+- The first message of a domain goes at once. Later ones wait for the end of the 60 seconds, then go as one message.
+- The message shows the most severe alert in full. Then it says `and <k> more about <domain>:` and lists each other alert on one line, with its number and the words of a `watch` line. A message lists at most 20.
+- A HIGH or CRITICAL alert is never in such a message and never waits. It goes at once, alone, in full.
+- A webhook gets each event alone and at once. A notice (`TEST`, `DOWN`, `CHANGED`) never waits.
+- Each check still raises its own alert. One cause that changes several sets makes several alerts.
+
+````
+and 2 more about `example.com.`:
+
+```
+alert 202 open medium check-failing records www.example.com. A
+alert 203 open medium check-failing records example.com. MX
+```
+
+To see one in full, run `./osk-dns-watcher show` with its number.
+````
+
+`./osk-dns-watcher show <alert id>` prints the full Slack text of one alert.
+
 ## Delegation and nameservers
 
 | Headline | What it means | What to do |

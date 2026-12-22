@@ -59,6 +59,7 @@ var cliUsage = map[string]string{
 	"status":     "usage: osk-dns-watcher status --config <file> [--json]",
 	"watch":      "usage: osk-dns-watcher watch --config <file> [--json]",
 	"accept":     "usage: osk-dns-watcher accept --config <file> [--write <code>] [--json] <alert id>",
+	"show":       "usage: osk-dns-watcher show --config <file> [--json] <alert id>",
 	"test-alert": "usage: osk-dns-watcher test-alert --config <file> [--json]",
 }
 
@@ -78,6 +79,8 @@ func cliRun(limit time.Duration, cmd string, args ...string) (code int, stdout, 
 		code = Watch(ctx, args, &out, &errOut)
 	case "accept":
 		code = Accept(args, &out, &errOut)
+	case "show":
+		code = Show(args, &out, &errOut)
 	case "test-alert":
 		code = TestAlert(ctx, args, &out, &errOut)
 	default:
@@ -527,9 +530,9 @@ func TestEveryWrongUseExits2WithItsTextAndTheUsageOfItsCommand(t *testing.T) {
 		msg  string // the whole message; "" when package flag words it
 		end  string // the end of a message that package flag words
 	}
-	for _, cmd := range []string{"validate", "status", "watch", "accept", "test-alert"} {
+	for _, cmd := range []string{"validate", "status", "watch", "accept", "show", "test-alert"} {
 		id := []string{}
-		if cmd == "accept" {
+		if cmd == "accept" || cmd == "show" {
 			id = []string{"7"}
 		}
 		uses := []use{
@@ -539,7 +542,7 @@ func TestEveryWrongUseExits2WithItsTextAndTheUsageOfItsCommand(t *testing.T) {
 			{args: slices.Concat([]string{"--json=maybe", "--config", missing}, id)},
 			{args: []string{"--config"}},
 		}
-		if cmd == "accept" {
+		if cmd == "accept" || cmd == "show" {
 			uses = append(uses,
 				use{args: []string{"--config", missing}, msg: "want one alert id"},
 				use{args: []string{"--config", missing, "7", "8"}, msg: "want one alert id"},
@@ -584,9 +587,9 @@ func TestReadingCommandsPrintTheProblemsOfTheConfigAndExit1(t *testing.T) {
 	for _, p := range problems {
 		want = append(want, "osk-dns-watcher: "+p.String())
 	}
-	for _, cmd := range []string{"status", "watch", "accept", "test-alert"} {
+	for _, cmd := range []string{"status", "watch", "accept", "show", "test-alert"} {
 		args := []string{"--config", path}
-		if cmd == "accept" {
+		if cmd == "accept" || cmd == "show" {
 			args = append(args, "1")
 		}
 		code, out, errOut := cliRun(5*time.Second, cmd, args...)
@@ -605,9 +608,9 @@ func TestReadingCommandsNeedTheStateOfARunningService(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "osk-dns-watcher: store: no state in " + w.state + " yet; start osk-dns-watcher run there first\n"
-	for _, cmd := range []string{"status", "watch", "accept", "test-alert"} {
+	for _, cmd := range []string{"status", "watch", "accept", "show", "test-alert"} {
 		args := []string{"--config", w.config}
-		if cmd == "accept" {
+		if cmd == "accept" || cmd == "show" {
 			args = append(args, "1")
 		}
 		code, out, errOut := cliRun(5*time.Second, cmd, args...)
@@ -627,9 +630,9 @@ func TestReadingCommandsRefuseAStateFolderOpenToOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := fmt.Sprintf("osk-dns-watcher: store: %s is open to other users (mode 0755); run chmod 700 %s\n", w.state, w.state)
-	for _, cmd := range []string{"status", "watch", "accept", "test-alert"} {
+	for _, cmd := range []string{"status", "watch", "accept", "show", "test-alert"} {
 		args := []string{"--config", w.config}
-		if cmd == "accept" {
+		if cmd == "accept" || cmd == "show" {
 			args = append(args, "1")
 		}
 		code, out, errOut := cliRun(5*time.Second, cmd, args...)
@@ -715,9 +718,9 @@ func TestReadingCommandsRefuseFilesThatAreNotRegular(t *testing.T) {
 	const refused = "is not a regular file"
 	fifo := filepath.Join(t.TempDir(), "config.json")
 	cliFIFO(t, fifo)
-	for _, cmd := range []string{"validate", "status", "watch", "accept", "test-alert"} {
+	for _, cmd := range []string{"validate", "status", "watch", "accept", "show", "test-alert"} {
 		args := []string{"--config", fifo}
-		if cmd == "accept" {
+		if cmd == "accept" || cmd == "show" {
 			args = append(args, "1")
 		}
 		o := within(cmd, args...)

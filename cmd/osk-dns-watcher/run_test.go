@@ -26,6 +26,7 @@ import (
 	"github.com/Opsek/osk-dns-watcher/internal/alert"
 	"github.com/Opsek/osk-dns-watcher/internal/config"
 	"github.com/Opsek/osk-dns-watcher/internal/decide"
+	"github.com/Opsek/osk-dns-watcher/internal/deliver"
 	"github.com/Opsek/osk-dns-watcher/internal/dnswire"
 	"github.com/Opsek/osk-dns-watcher/internal/observe/obs"
 	"github.com/Opsek/osk-dns-watcher/internal/schedule"
@@ -734,6 +735,23 @@ func TestRunPeriodsAreFiveTenAndOneSeconds(t *testing.T) {
 	}
 	if readSettle != 30*time.Second {
 		t.Errorf("a file that is not valid is taken after %v, want 30s", readSettle)
+	}
+}
+
+// Slack folds the quiet alerts of a domain within a minute; a webhook gets
+// each event alone.
+func TestRunFoldsOnlySlackWithinAMinute(t *testing.T) {
+	if foldWindowDefault != time.Minute {
+		t.Errorf("the fold window is %v, want 1m0s", foldWindowDefault)
+	}
+	runSet(t, &foldWindow, foldWindowDefault)
+	slack := deliver.NewSlack(nil, "https://hooks.slack.com/services/T0/B0/x", decide.SeverityLow)
+	hook := deliver.NewWebhook(nil, "siem", "https://siem.example.test/hook", []byte("key"), decide.SeverityLow)
+	if got := foldOf(slack); got != time.Minute {
+		t.Errorf("Slack folds within %v, want 1m0s", got)
+	}
+	if got := foldOf(hook); got != 0 {
+		t.Errorf("a webhook folds within %v, want 0: never", got)
 	}
 }
 
@@ -3126,8 +3144,15 @@ func TestRunRefusesAStateFolderOpenToOthers(t *testing.T) {
 // still sees its one down notice.
 var downNoticeDefault = downNotice
 
+// foldWindowDefault is the fold window that osk-dns-watcher itself uses.
+// TestMain sets the window to 0, so that a test that counts the Slack
+// messages of one domain sees each alert in a message of its own; the tests
+// of the fold set it again.
+var foldWindowDefault = foldWindow
+
 func TestMain(m *testing.M) {
 	downNotice = 0
+	foldWindow = 0
 	dir, err := os.MkdirTemp("", "osk-dns-watcher-roots")
 	if err != nil {
 		crtTLS.err = err

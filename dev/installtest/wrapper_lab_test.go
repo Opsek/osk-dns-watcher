@@ -51,6 +51,8 @@ func TestWrapperRunsCommandInService(t *testing.T) {
 	}{
 		{"status gets the config", []string{"status"},
 			[]string{"status", "--config", "/data/config.json"}},
+		{"show gets the config before its number", []string{"show", "35"},
+			[]string{"show", "--config", "/data/config.json", "35"}},
 		{"a config of its own stays", []string{"accept", "--config", "/data/other.json", "3"},
 			[]string{"accept", "--config", "/data/other.json", "3"}},
 		{"a config of its own after =", []string{"status", "--config=/data/other.json", "--json"},

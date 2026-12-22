@@ -919,3 +919,298 @@ func TestPostWithinFiveSeconds(t *testing.T) {
 	}
 	svc.stop(t)
 }
+
+// svcFoldLab is the lab of the fold tests: svcLabSetup with the serial
+// checked every 5 s, the fold window set to window, and the TXT record "a"
+// at each of names, in the zone and in the file of corp.test. A move of the
+// serial runs every check of the zone at once, so one change of several of
+// these records opens their alerts within one round.
+func svcFoldLab(t *testing.T, window time.Duration, names ...string) *svcLab {
+	t.Helper()
+	runSet(t, &foldWindow, window)
+	w := svcLabSetup(t, map[string]string{"serial": "5s"})
+	var lines []string
+	for _, name := range names {
+		expCtl(t, "set", "both", name, "300", "TXT", `"a"`)
+		lines = append(lines, name+` TXT "a"`)
+	}
+	expWrite(t, w.dir, "corp.test.expect", svcLabFile(w.n, lines...))
+	return w
+}
+
+// svcWithin is the most time from a change in a zone to the alerts that it
+// opens: the next serial run, then the round of the checks of the zone.
+const svcWithin = 5*time.Second + 3750*time.Millisecond + 3*time.Second
+
+// svcSetB gives the TXT record "b" to each name in one call of the lab, so
+// that the changes come within a moment, and gives the label of the alert
+// that each change opens.
+func svcSetB(t *testing.T, names ...string) []string {
+	t.Helper()
+	var sets, labels []string
+	for _, name := range names {
+		sets = append(sets, "labctl set both "+name+` 300 TXT '"b"'`)
+		labels = append(labels, "medium record-set records "+name+" TXT")
+	}
+	dataTool(t, "sh", "-c", strings.Join(sets, " && "))
+	return labels
+}
+
+// svcHookAlert is what a webhook body of an alert event tells.
+type svcHookAlert struct {
+	number, event, severity, domain, name, text string
+}
+
+func svcHookAlerts(t *testing.T, w *svcLab) []svcHookAlert {
+	t.Helper()
+	var alerts []svcHookAlert
+	for _, h := range svcOn(t, w.hookPath) {
+		_, values := svcBody(t, h)
+		if svcString(values["type"]) != "alert" {
+			continue
+		}
+		var check struct {
+			Domain string `json:"domain"`
+			Name   string `json:"name"`
+		}
+		if err := json.Unmarshal(values["check"], &check); err != nil {
+			t.Fatalf("the check of the webhook body %q: %v", h.Body, err)
+		}
+		alerts = append(alerts, svcHookAlert{string(values["alert"]), svcString(values["event"]), svcString(values["severity"]),
+			check.Domain, check.Name, svcString(values["text"])})
+	}
+	return alerts
+}
+
+// svcNumberLine is a line that names an alert by number: the number line
+// of a message, or a line of the list of a fold.
+var svcNumberLine = regexp.MustCompile(`(?m)^alert (\d+)(?: |$)`)
+
+// svcNumbers gives the alert numbers that a Slack text names.
+func svcNumbers(text string) []string {
+	var numbers []string
+	for _, m := range svcNumberLine.FindAllStringSubmatch(text, -1) {
+		numbers = append(numbers, m[1])
+	}
+	return numbers
+}
+
+// svcFoldHeader is the first line of the list of a fold.
+var svcFoldHeader = regexp.MustCompile("\n\nand (\\d+) more about `([^`]+)`:\n")
+
+// With a fold window of 3 s, one change of four watched TXT records of
+// corp.test. and one of shop.test. opens five medium alerts in the rounds of
+// the two serials. Slack gets the alerts of corp.test. folded: a message
+// holds the text of one and "and k more" with the numbers of the others.
+// shop.test. gets a message of its own. The webhook gets each event alone,
+// and every number that it got is in Slack, as a head or a list line.
+func TestServiceFoldsTheQuietAlertsOfOneDomain(t *testing.T) {
+	const window = 3 * time.Second
+	corp := []string{"t1.corp.test.", "t2.corp.test.", "t3.corp.test.", "t4.corp.test."}
+	w := svcFoldLab(t, window, corp...)
+	expCtl(t, "set", "both", "t1.shop.test.", "300", "TXT", `"a"`)
+	w.cfg.Domains = append(w.cfg.Domains, runCfgDomain{Name: "shop.test.", Expect: expWrite(t, w.dir, "shop.test.expect",
+		"domain shop.test.\nshop.test. NS ns1.dnshost.test. | ns2.dnshost.test.\nshop.test. DS none\nt1.shop.test. TXT \"a\"\n")})
+	begin := time.Now()
+	svc := runStart(t, runConfig(t, w.cfg)...)
+	keys := []string{runSerialKey, "serial shop.test. shop.test. SOA", "records shop.test. t1.shop.test. TXT"}
+	for _, name := range corp {
+		keys = append(keys, runRecords(name, "TXT"))
+	}
+	for _, k := range keys {
+		svc.wait(t, "the first run of "+k, 0, begin.Add(10*time.Second), runRunOf(k))
+	}
+
+	labels := svcSetB(t, append(slices.Clone(corp), "t1.shop.test.")...)
+	changed := time.Now()
+	var last time.Time
+	for _, label := range labels {
+		l, _ := svc.wait(t, "the alert of "+label, 0, changed.Add(svcWithin), runIs("alert open "+label))
+		if l.at.After(last) {
+			last = l.at
+		}
+	}
+	for _, label := range labels {
+		for _, channel := range []string{"slack", "siem"} {
+			svc.wait(t, "the "+channel+" request of "+label, 0, last.Add(window+3*time.Second), runIs("delivery "+channel+" sent open "+label))
+		}
+	}
+	lines := svc.stop(t)
+
+	events := 0
+	for _, l := range lines {
+		if strings.HasPrefix(l.text, "alert ") {
+			events++
+		}
+	}
+	hooks := svcHookAlerts(t, w)
+	if len(hooks) != events {
+		t.Errorf("the webhook got %d bodies of alerts for %d events, want one body for each event", len(hooks), events)
+	}
+	domainOf := map[string]string{}
+	for _, a := range hooks {
+		domainOf[a.number] = a.domain
+	}
+	inSlack := map[string]bool{}
+	folds, shop := 0, 0
+	for _, text := range svcTexts(t, w.slackPath) {
+		numbers := svcNumbers(text)
+		domains := map[string]bool{}
+		for _, n := range numbers {
+			inSlack[n] = true
+			domains[domainOf[n]] = true
+		}
+		if len(domains) > 1 {
+			t.Errorf("one Slack message names the alerts %q of %d domains:\n%s", numbers, len(domains), text)
+		}
+		if domains["shop.test."] {
+			shop++
+		}
+		if m := svcFoldHeader.FindStringSubmatch(text); m != nil {
+			folds++
+			if k, _ := strconv.Atoi(m[1]); m[2] != "corp.test." || k != len(numbers)-1 {
+				t.Errorf("a fold about %s says %s more and names %d alerts, want corp.test. and one more than it says:\n%s", m[2], m[1], len(numbers), text)
+			}
+		}
+	}
+	if folds == 0 {
+		t.Errorf("no Slack message holds an alert and \"and k more\" about corp.test.:\n%s", strings.Join(svcTexts(t, w.slackPath), "\n----\n"))
+	}
+	if shop == 0 {
+		t.Error("no Slack message names the alert of shop.test.")
+	}
+	for n, d := range domainOf {
+		if !inSlack[n] {
+			t.Errorf("the webhook got alert %s of %s, which no Slack message names", n, d)
+		}
+	}
+}
+
+// A medium alert of corp.test. goes to Slack at once and opens a window of
+// 20 s. A medium and a high alert of corp.test. then open in one round,
+// within the window. The high one reaches Slack at once, as a whole message
+// of its own: the text of its webhook body. The medium one waits for the end
+// of the window.
+func TestServiceSendsAHighAlertAtOnce(t *testing.T) {
+	const window = 20 * time.Second
+	w := svcFoldLab(t, window, "t1.corp.test.", "t2.corp.test.")
+	begin := time.Now()
+	svc := runStart(t, runConfig(t, w.cfg)...)
+	for _, k := range []string{runSerialKey, runRecords("www.corp.test.", "A"), runRecords("t1.corp.test.", "TXT"), runRecords("t2.corp.test.", "TXT")} {
+		svc.wait(t, "the first run of "+k, 0, begin.Add(10*time.Second), runRunOf(k))
+	}
+	first := svcSetB(t, "t1.corp.test.")[0]
+	changed := time.Now()
+	opened, i := svc.wait(t, "the alert of "+first, 0, changed.Add(svcWithin), runIs("alert open "+first))
+	sent, _ := svc.wait(t, "its Slack message", i, opened.at.Add(3*time.Second), runIs("delivery slack sent open "+first))
+	end := sent.at.Add(window)
+
+	const high, quiet = "high record-set records www.corp.test. A", "medium record-set records t2.corp.test. TXT"
+	dataTool(t, "sh", "-c", `labctl set both t2.corp.test. 300 TXT '"b"' && labctl set both www.corp.test. 300 A `+w.n+"99")
+	changed = time.Now()
+	ho, j := svc.wait(t, "the alert of "+high, i, changed.Add(svcWithin), runIs("alert open "+high))
+	hs, _ := svc.wait(t, "its Slack message", j, ho.at.Add(3*time.Second), runIs("delivery slack sent open "+high))
+	if !hs.at.Before(end) {
+		t.Errorf("the high alert reached Slack at %s, not before the end of the window at %s", hs.at, end)
+	}
+	_, k := svc.wait(t, "the alert of "+quiet, i, changed.Add(svcWithin), runIs("alert open "+quiet))
+	// The window ends at the pass that sent the first message, a moment
+	// before its line.
+	qs, _ := svc.wait(t, "its Slack message", k, end.Add(3*time.Second), runIs("delivery slack sent open "+quiet))
+	if qs.at.Before(end.Add(-time.Second)) {
+		t.Errorf("the medium alert reached Slack at %s, before the end of the window at %s", qs.at, end)
+	}
+	svc.stop(t)
+
+	var text string
+	for _, a := range svcHookAlerts(t, w) {
+		if a.event == "open" && a.severity == "high" {
+			text = a.text
+		}
+	}
+	if texts := svcTexts(t, w.slackPath); text == "" || !slices.Contains(texts, text) {
+		t.Errorf("Slack got:\n%s\nwant one message that is the whole text of the high alert:\n%s", strings.Join(texts, "\n----\n"), text)
+	}
+}
+
+// Rows that wait for the end of a window stay in the store over a stop. The
+// next start sends them when their time comes, as one fold, and no row is
+// lost.
+func TestServiceKeepsHeldRowsOverARestart(t *testing.T) {
+	const window = 30 * time.Second
+	names := []string{"t1.corp.test.", "t2.corp.test.", "t3.corp.test."}
+	w := svcFoldLab(t, window, names...)
+	args := runConfig(t, w.cfg)
+	begin := time.Now()
+	svc := runStart(t, args...)
+	for _, k := range []string{runSerialKey, runRecords("t1.corp.test.", "TXT"), runRecords("t2.corp.test.", "TXT"), runRecords("t3.corp.test.", "TXT")} {
+		svc.wait(t, "the first run of "+k, 0, begin.Add(10*time.Second), runRunOf(k))
+	}
+	first := svcSetB(t, names[0])[0]
+	changed := time.Now()
+	opened, i := svc.wait(t, "the alert of "+first, 0, changed.Add(svcWithin), runIs("alert open "+first))
+	sent, _ := svc.wait(t, "its Slack message", i, opened.at.Add(3*time.Second), runIs("delivery slack sent open "+first))
+	end := sent.at.Add(window)
+
+	held := svcSetB(t, names[1:]...)
+	changed = time.Now()
+	for _, label := range held {
+		l, j := svc.wait(t, "the alert of "+label, i, changed.Add(svcWithin), runIs("alert open "+label))
+		svc.wait(t, "its webhook request", j, l.at.Add(3*time.Second), runIs("delivery siem sent open "+label))
+	}
+	if !time.Now().Before(end.Add(-2 * time.Second)) {
+		t.Fatalf("the window that ends at %s is too close to end before the stop", end)
+	}
+	for _, l := range svc.stop(t) {
+		for _, label := range held {
+			if strings.HasPrefix(l.text, "delivery slack ") && strings.HasSuffix(l.text, " open "+label) {
+				t.Errorf("before the stop, while the window was open: %q", l.text)
+			}
+		}
+	}
+
+	second := runStart(t, args...)
+	for _, label := range held {
+		l, _ := second.wait(t, "the Slack message of "+label, 0, end.Add(5*time.Second), runIs("delivery slack sent open "+label))
+		if l.at.Before(end.Add(-time.Second)) {
+			t.Errorf("after the start, %s reached Slack at %s, before the end of the window at %s", label, l.at, end)
+		}
+	}
+	second.stop(t)
+
+	var want []string
+	for _, a := range svcHookAlerts(t, w) {
+		if a.event == "open" && a.name != names[0] {
+			want = append(want, a.number)
+		}
+	}
+	slices.Sort(want)
+	folds := 0
+	for _, text := range svcTexts(t, w.slackPath) {
+		if !strings.Contains(text, "\n\nand 1 more about `corp.test.`:\n") {
+			continue
+		}
+		folds++
+		got := svcNumbers(text)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("the fold after the start names the alerts %q, want %q:\n%s", got, want, text)
+		}
+	}
+	if folds != 1 {
+		t.Errorf("Slack got %d folds of the held alerts, want 1:\n%s", folds, strings.Join(svcTexts(t, w.slackPath), "\n----\n"))
+	}
+	s, err := store.Open(w.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, channel := range []string{"slack", "siem"} {
+		rows, err := s.Due(channel, time.Now().Add(2*time.Hour))
+		if err != nil || len(rows) != 0 {
+			t.Errorf("%d rows of %s still pending (%v), want none", len(rows), channel, err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

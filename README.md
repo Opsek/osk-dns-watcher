@@ -63,7 +63,7 @@ The times were tested in a lab and measured on one real domain: an alert came 2 
 - Missing protections: no audit for a registry lock, DNSSEC, CAA `accounturi`, or a strict DMARC policy.
 - Zone transfers: a change made and undone between two checks can be missed.
 - Routes: a route hijack of your nameservers or hosts is not seen.
-- Grouping: one cause sends one alert for each set that it changes.
+- Grouping: each check still raises its own alert, so one cause sends one alert for each set that it changes. Slack puts the LOW and MEDIUM alerts of one domain within a minute into one message.
 
 [docs/limits.md](docs/limits.md) explains these and every limit of what is built.
 
@@ -75,6 +75,7 @@ Run these in `osk-dns-watcher/deploy`:
 ./osk-dns-watcher status                              # healthy? which alerts are open, with their ids
 ./osk-dns-watcher check --expect example.com.expect   # what differs from the file now
 ./osk-dns-watcher accept <alert id>                   # the line that makes an alert's value expected
+./osk-dns-watcher show <alert id>                     # the full text of one alert
 ./osk-dns-watcher test-alert                          # a test message to every channel
 ```
 

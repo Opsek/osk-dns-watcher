@@ -4,15 +4,19 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Opsek/osk-dns-watcher/internal/alert"
 	"github.com/Opsek/osk-dns-watcher/internal/decide"
 	"github.com/Opsek/osk-dns-watcher/internal/deliver"
 	"github.com/Opsek/osk-dns-watcher/internal/dnswire"
 	"github.com/Opsek/osk-dns-watcher/internal/observe/obs"
+	"github.com/Opsek/osk-dns-watcher/internal/store"
 )
 
 // dlvUnit is the unit that Clean makes of each octet: \DDD for an octet
@@ -333,6 +337,62 @@ func FuzzSlackMessage(f *testing.F) {
 			t.Fatalf("%+v: %s", e, fault)
 		}
 	})
+}
+
+// The list of a fold keeps hostile domains and labels in their places: the
+// domain in its code span, each label on its own line of the code block,
+// which nothing closes early.
+func FuzzFoldText(f *testing.F) {
+	f.Add("corp.test.", "open medium check-failing records www.corp.test. A", "resolve low zone soa corp.test. SOA", int64(7), uint8(1))
+	f.Add("a`b```c", "```\nalert 9 x\n```", "<!channel> & <@U1>", int64(-1), uint8(40))
+	f.Add("\xff\xfe\n\r\x00", strings.Repeat("é`", 200), "\u2028\u202e日本", int64(1<<62), uint8(255))
+	f.Fuzz(func(t *testing.T, domain, label1, label2 string, id int64, n uint8) {
+		var rows []store.Row
+		for i := range 1 + int(n)%20 {
+			rows = append(rows, store.Row{Alert: id + int64(i), Label: []string{label1, label2}[i%2]})
+		}
+		k, m := len(rows)+int(n)/20, 1+int(n)%3
+		i := 1 + int(n/3)%m
+		part := deliver.FoldPart(domain, k, i, m, rows)
+		if fault := dlvFoldFault(part, domain, k, i, m, rows); fault != "" {
+			t.Fatalf("FoldPart(%q, %d, %d, %d, %d rows) = %q: %s", domain, k, i, m, len(rows), part, fault)
+		}
+	})
+}
+
+// dlvFoldFault tells how part breaks the form of the list of a fold, or
+// gives "".
+func dlvFoldFault(part, domain string, k, i, m int, rows []store.Row) string {
+	if !utf8.ValidString(part) {
+		return "not valid UTF-8"
+	}
+	if n := strings.Count(part, "`"); n != 10 {
+		return fmt.Sprintf("%d backticks, want 10: two fences and two code spans", n)
+	}
+	lines := strings.Split(part, "\n")
+	if len(lines) != len(rows)+6 {
+		return fmt.Sprintf("%d lines, want %d", len(lines), len(rows)+6)
+	}
+	header := "and " + strconv.Itoa(k) + " more about `" + deliver.Clean(domain, 100) + "`"
+	if m > 1 {
+		header += ", part " + strconv.Itoa(i) + " of " + strconv.Itoa(m)
+	}
+	want := []string{header + ":", "", "```"}
+	got := slices.Concat(lines[:3], lines[len(lines)-3:])
+	want = append(want, "```", "", "To see one in full, run `./osk-dns-watcher show` with its number.")
+	if !slices.Equal(got, want) {
+		return fmt.Sprintf("the lines around the list are %q, want %q", got, want)
+	}
+	for j, l := range lines[3 : len(lines)-3] {
+		prefix := "alert " + strconv.FormatInt(rows[j].Alert, 10) + " "
+		if !strings.HasPrefix(l, prefix) || strings.Contains(l, "`") {
+			return fmt.Sprintf("list line %d is %q, want %q and a label with no backtick", j, l, prefix)
+		}
+		if fault := dlvCleanFault(rows[j].Label, 120, l[len(prefix):]); fault != "" {
+			return fmt.Sprintf("the label of list line %d: %s", j, fault)
+		}
+	}
+	return ""
 }
 
 // dlvFuzzName makes a name from any text: its labels are the parts between

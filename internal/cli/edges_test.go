@@ -107,7 +107,7 @@ func TestWrongFlagsWriteNothingOnTheProcessStandardError(t *testing.T) {
 	os.Stderr = f
 	defer func() { os.Stderr = saved }()
 	missing := filepath.Join(t.TempDir(), "missing.json")
-	for _, cmd := range []string{"validate", "status", "watch", "accept", "test-alert"} {
+	for _, cmd := range []string{"validate", "status", "watch", "accept", "show", "test-alert"} {
 		if code, _, _ := cliRun(5*time.Second, cmd, "--nope", "--config", missing, "7"); code != 2 {
 			t.Errorf("osk-dns-watcher %s --nope: exit code %d, want 2", cmd, code)
 		}
@@ -120,7 +120,7 @@ func TestWrongFlagsWriteNothingOnTheProcessStandardError(t *testing.T) {
 // Only accept takes --write; every other command refuses it as an unknown flag.
 func TestOnlyAcceptTakesTheWriteFlag(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.json")
-	for _, cmd := range []string{"validate", "status", "watch", "test-alert"} {
+	for _, cmd := range []string{"validate", "status", "watch", "show", "test-alert"} {
 		code, out, errOut := cliRun(5*time.Second, cmd, "--config", missing, "--write", "abc")
 		first, _, _ := strings.Cut(errOut, "\n")
 		if want := "osk-dns-watcher " + cmd + ": flag provided but not defined: -write"; code != 2 || out != "" || first != want {

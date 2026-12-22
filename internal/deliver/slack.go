@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"github.com/Opsek/osk-dns-watcher/internal/dnswire"
 	"github.com/Opsek/osk-dns-watcher/internal/httpclient"
 	"github.com/Opsek/osk-dns-watcher/internal/observe/obs"
+	"github.com/Opsek/osk-dns-watcher/internal/store"
 )
 
 // Slack posts notices to a Slack incoming webhook.
@@ -54,12 +56,47 @@ func (s *Slack) Message(e alert.Event) []byte { return SlackMessage(e) }
 
 func (s *Slack) Send(ctx context.Context, body []byte) Outcome { return s.post(ctx, body) }
 
-func SlackMessage(e alert.Event) []byte {
+func SlackMessage(e alert.Event) []byte { return slackBody(SlackText(e)) }
+
+type slackJSON struct {
+	Text string `json:"text"`
+}
+
+func slackBody(text string) []byte {
 	// Marshal cannot fail on a struct of one string.
-	body, _ := json.Marshal(struct {
-		Text string `json:"text"`
-	}{SlackText(e)})
+	body, _ := json.Marshal(slackJSON{text})
 	return body
+}
+
+// slackText gives the text of a body that slackBody made. ok is false for
+// any other body, so that no part of it can be lost by a fold.
+func slackText(body []byte) (text string, ok bool) {
+	var m slackJSON
+	if json.Unmarshal(body, &m) != nil || !bytes.Equal(slackBody(m.Text), body) {
+		return "", false
+	}
+	return m.Text, true
+}
+
+// maxListed is the most rows that one message of a fold lists. With a text
+// of at most maxText octets and lines of at most about 150, a message stays
+// well under 8000 octets.
+const maxListed = 20
+
+// foldPart lists rows, the rows of part i of m of a fold of k rows of
+// domain, besides its head. A list line uses the words of a line of watch,
+// each passed through Clean, inside the code block.
+func foldPart(domain string, k, i, m int, rows []store.Row) string {
+	head := "and " + strconv.Itoa(k) + " more about `" + Clean(domain, 100) + "`"
+	if m > 1 {
+		head += ", part " + strconv.Itoa(i) + " of " + strconv.Itoa(m)
+	}
+	lines := []string{head + ":", "", "```"}
+	for _, r := range rows {
+		lines = append(lines, "alert "+strconv.FormatInt(r.Alert, 10)+" "+Clean(r.Label, recordWidth))
+	}
+	lines = append(lines, "```", "", "To see one in full, run `./osk-dns-watcher show` with its number.")
+	return strings.Join(lines, "\n")
 }
 
 // wording is the text of one rule. {D}, {N} and {NT} stand for the domain,

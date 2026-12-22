@@ -1,8 +1,8 @@
 // Package cli holds the commands that check a config and read the state of
-// a running osk-dns-watcher: validate, status, watch, accept and test-alert. Each runs in
-// its own process beside the service. It opens the state only through a
-// store.Reader, never reads standard input and never waits for a person, so
-// it can never hold up the service.
+// a running osk-dns-watcher: validate, status, watch, accept, show and
+// test-alert. Each runs in its own process beside the service. It opens the
+// state only through a store.Reader, never reads standard input and never
+// waits for a person, so it can never hold up the service.
 package cli
 
 import (
@@ -45,6 +45,7 @@ var (
 	statusCommand    = command{"status", "osk-dns-watcher status --config <file> [--json]"}
 	watchCommand     = command{"watch", "osk-dns-watcher watch --config <file> [--json]"}
 	acceptCommand    = command{"accept", "osk-dns-watcher accept --config <file> [--write <code>] [--json] <alert id>"}
+	showCommand      = command{"show", "osk-dns-watcher show --config <file> [--json] <alert id>"}
 	testAlertCommand = command{"test-alert", "osk-dns-watcher test-alert --config <file> [--json]"}
 )
 

@@ -102,10 +102,14 @@ func closedLine(a alert.Alert) string {
 
 // send is the delivery loop of one channel, so that a channel that does not
 // answer holds up only its own rows, and no check waits for it. The end of
-// ctx cuts a send in flight; that row stays pending for the next start.
+// ctx cuts a send in flight; that row stays pending for the next start. The
+// fold windows live as long as the loop, so after a restart the first quiet
+// message of each domain goes at once.
 func (m *monitor) send(ctx context.Context, c deliver.Channel) error {
+	window := foldOf(c)
+	windows := map[string]time.Time{}
 	for {
-		attempts, err := deliver.Pass(ctx, m.store, []deliver.Channel{c}, time.Now())
+		attempts, err := deliver.FoldPass(ctx, m.store, c, windows, window, time.Now())
 		for _, a := range attempts {
 			level := levelWarning
 			if a.Done.State == store.RowSent {
@@ -125,6 +129,15 @@ func (m *monitor) send(ctx context.Context, c deliver.Channel) error {
 		case <-time.After(passPause):
 		}
 	}
+}
+
+// foldOf is the fold window of c. Only Slack folds: a webhook receiver gets
+// each event alone.
+func foldOf(c deliver.Channel) time.Duration {
+	if _, ok := c.(*deliver.Slack); ok {
+		return foldWindow
+	}
+	return 0
 }
 
 // beater posts the outside heartbeat. A beat is neither stored nor tried

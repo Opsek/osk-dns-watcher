@@ -1313,3 +1313,179 @@ func TestRowStateWords(t *testing.T) {
 		}
 	}
 }
+
+// Due gives each row the alert, domain, kind and severity of its event, as
+// the event and its alert hold them; the row of a notice has none.
+func TestDueGivesTheEventOfEachRow(t *testing.T) {
+	s := stoOpen(t, stoDir(t))
+	www := stoWWW(t)
+	shop := obs.RecordsKey(stoName(t, "Shop.TEST."), stoName(t, "www.shop.test."), dnswire.TypeA)
+	a := stoAlert(t, decide.RuleRecordSet, www, "10.53.0.99")
+	stoApply(t, s, www, false, stoT0, stoWrite(alert.EventOpen, a, a.Severity, stoT0, "slack"))
+	a.ID = stoNth(t, s, www, 1, 0).ID
+	a.Severity, a.Peak = decide.SeverityCritical, decide.SeverityCritical
+	stoApply(t, s, www, false, stoT0, stoWrite(alert.EventEscalate, a, decide.SeverityHigh, stoT0, "slack"))
+	// The alert moves on without a row: a row keeps the severity of its own
+	// event.
+	a.Severity = decide.SeverityLow
+	stoApply(t, s, www, false, stoT0, stoWrite(alert.EventUpdate, a, decide.SeverityCritical, stoT0))
+	if err := s.Notify(Notice{Kind: NoticeTest, At: stoT0}, []Delivery{{Channel: "slack", Label: "notice", Body: []byte("{}")}}); err != nil {
+		t.Fatal(err)
+	}
+	b := stoAlert(t, decide.RuleRecordSet, shop, "10.53.0.99")
+	b.Severity, b.Peak = decide.SeverityMedium, decide.SeverityMedium
+	stoApply(t, s, shop, false, stoT0, stoWrite(alert.EventOpen, b, b.Severity, stoT0, "slack", "hook"))
+	b.ID, b.Open = stoNth(t, s, shop, 1, 0).ID, false
+	stoApply(t, s, shop, false, stoT0, stoWrite(alert.EventResolve, b, b.Severity, stoT0, "slack"))
+
+	var got []string
+	for _, r := range stoDue(t, s, "slack", stoT0) {
+		got = append(got, fmt.Sprintf("%d %q %q %d", r.Alert, r.Domain, r.Kind, r.Severity))
+	}
+	want := []string{
+		fmt.Sprintf(`%d "corp.test." "open" 3`, a.ID),
+		fmt.Sprintf(`%d "corp.test." "escalate" 4`, a.ID),
+		`0 "" "" 0`,
+		fmt.Sprintf(`%d "shop.test." "open" 2`, b.ID),
+		fmt.Sprintf(`%d "shop.test." "resolve" 2`, b.ID),
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Due gives the rows (alert domain kind severity)\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// stoRowColumns gives the state, attempts and next try of each row, by id.
+func stoRowColumns(t *testing.T, s *Store) []string {
+	t.Helper()
+	rows, err := s.db.Query("SELECT state, attempts, next_at FROM delivery ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var state string
+		var attempts, next int64
+		if err := rows.Scan(&state, &attempts, &next); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, stoCols(state, attempts, next))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// stoSlackRows makes n alerts of their own, each with one row for Slack,
+// and gives the ids of the rows.
+func stoSlackRows(t *testing.T, s *Store, n int) []int64 {
+	t.Helper()
+	for i := range n {
+		k := obs.RecordsKey(stoName(t, "corp.test."), stoName(t, fmt.Sprintf("h%d.corp.test.", i)), dnswire.TypeA)
+		stoApply(t, s, k, false, stoT0, stoWrite(alert.EventOpen, stoAlert(t, decide.RuleRecordSet, k, "10.53.0.99"), decide.SeverityHigh, stoT0, "slack"))
+	}
+	ids := stoRowIDs(stoDue(t, s, "slack", stoT0))
+	if len(ids) != n {
+		t.Fatalf("%d rows are due, want %d", len(ids), n)
+	}
+	return ids
+}
+
+// Hold moves the next try of the pending rows that were never tried, and of
+// no other row: a row that failed keeps the wait of its failure, a sent row
+// stays as it is, and a row not named stays due.
+func TestHoldMovesOnlyRowsNeverTried(t *testing.T) {
+	s := stoOpen(t, stoDir(t))
+	ids := stoSlackRows(t, s, 4)
+	retry := stoT0.Add(10 * time.Second)
+	if err := s.Record(ids[1], Done{State: RowPending, Attempts: 1, NextAt: retry, Reason: "status 503", At: stoT0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Record(ids[2], Done{State: RowSent, Attempts: 1, At: stoT0}); err != nil {
+		t.Fatal(err)
+	}
+	until := stoT0.Add(time.Minute)
+	if err := s.Hold(ids[:3], until); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	want := []string{
+		stoCols("pending", 0, until.UnixNano()),
+		stoCols("pending", 1, retry.UnixNano()),
+		stoCols("sent", 1, stoT0.UnixNano()),
+		stoCols("pending", 0, stoT0.UnixNano()),
+	}
+	if got := stoRowColumns(t, s); !slices.Equal(got, want) {
+		t.Errorf("the rows (state attempts next_at) after Hold:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, c := range []struct {
+		at   time.Time
+		want []int64
+	}{
+		{stoT0, []int64{ids[3]}},
+		{until.Add(-time.Nanosecond), []int64{ids[1], ids[3]}},
+		{until, []int64{ids[0], ids[1], ids[3]}},
+	} {
+		if got := stoRowIDs(stoDue(t, s, "slack", c.at)); !slices.Equal(got, c.want) {
+			t.Errorf("Due at %v gives %v, want %v", c.at, got, c.want)
+		}
+	}
+}
+
+// RecordAll writes the outcome of every row of one message, with a given-up
+// event for each row given up, or nothing at all: a fault in any of its
+// statements, the last one included, leaves every row as it was.
+func TestRecordAllIsAllOrNothing(t *testing.T) {
+	at := stoT0.Add(time.Minute)
+	ds := []Done{
+		{State: RowSent, Attempts: 1, At: at},
+		{State: RowGivenUp, Attempts: 1, Reason: "status 404", At: at},
+		{State: RowPending, Attempts: 1, NextAt: at.Add(10 * time.Second), Reason: "status 503", At: at},
+	}
+	for _, c := range []struct{ name, trigger string }{
+		{"the given-up event", "BEFORE INSERT ON event WHEN NEW.kind = 'given-up'"},
+		{"the last row", "BEFORE UPDATE ON delivery WHEN NEW.state = 'pending'"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := stoOpen(t, stoDir(t))
+			ids := stoSlackRows(t, s, 3)
+			before, counts := stoRowColumns(t, s), stoCounts(t, s)
+			stoExec(t, s, "CREATE TRIGGER sto_fault "+c.trigger+" BEGIN SELECT RAISE(ABORT, 'planted fault'); END")
+			err := s.RecordAll(ids, ds)
+			if err == nil || !strings.HasPrefix(err.Error(), "store: ") || !strings.Contains(err.Error(), "planted fault") {
+				t.Errorf("RecordAll: %v, want an error that starts with \"store: \" and holds the planted fault", err)
+			}
+			if got := stoRowColumns(t, s); !slices.Equal(got, before) || stoCounts(t, s) != counts {
+				t.Errorf("after the failed RecordAll the rows are\n%s\nand %s; want\n%s\nand %s", strings.Join(got, "\n"), stoCounts(t, s),
+					strings.Join(before, "\n"), counts)
+			}
+
+			stoExec(t, s, "DROP TRIGGER sto_fault")
+			if err := s.RecordAll(ids, ds); err != nil {
+				t.Fatalf("RecordAll without the fault: %v", err)
+			}
+			want := []string{
+				stoCols("sent", 1, at.UnixNano()),
+				stoCols("given-up", 1, at.UnixNano()),
+				stoCols("pending", 1, at.Add(10*time.Second).UnixNano()),
+			}
+			if got := stoRowColumns(t, s); !slices.Equal(got, want) {
+				t.Errorf("after RecordAll the rows are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			if got, want := stoCounts(t, s), "alert 3, event 4, delivery 3, check_state 0"; got != want {
+				t.Errorf("after RecordAll: %s, want %s (one given-up event)", got, want)
+			}
+			// A row that is no longer pending fails the whole message.
+			sent := Done{State: RowSent, Attempts: 2, At: at}
+			if err := s.RecordAll([]int64{ids[2], ids[0]}, []Done{sent, sent}); err == nil {
+				t.Error("RecordAll of a message with a sent row worked, want an error")
+			}
+			if err := s.RecordAll(ids[2:], ds[:2]); err == nil {
+				t.Error("RecordAll with more outcomes than rows worked, want an error")
+			}
+			if got := stoRowColumns(t, s); !slices.Equal(got, want) {
+				t.Errorf("after the refused RecordAll the rows are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}

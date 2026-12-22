@@ -39,6 +39,10 @@ var (
 	// downNotice is the shortest down time that the channels hear of: a
 	// restart for a change of the config takes seconds and is no alarm.
 	downNotice = time.Minute
+	// foldWindow is how long the quiet alerts of a domain wait after a quiet
+	// Slack message of that domain, so that they go as one message. 0 sends
+	// each alone.
+	foldWindow = time.Minute
 )
 
 // gapNotice is the shortest gap between two beats of a running service that

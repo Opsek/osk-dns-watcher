@@ -72,11 +72,15 @@ func (r *Reader) AllOpenAlerts() ([]alert.Alert, error) {
 	return allOpenAlerts(r.db)
 }
 
+// ErrNoAlert is the error of Alert for an id that the store does not hold:
+// never made, or pruned.
+var ErrNoAlert = errors.New("no alert")
+
 // Alert gives the alert id, open or not.
 func (r *Reader) Alert(id int64) (alert.Alert, error) {
 	a, err := scanAlert(r.db.QueryRow("SELECT "+alertColumns+" FROM alert WHERE id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return alert.Alert{}, fmt.Errorf("store: no alert %d", id)
+		return alert.Alert{}, fmt.Errorf("store: %w %d", ErrNoAlert, id)
 	}
 	if err != nil {
 		return alert.Alert{}, wrap(err)

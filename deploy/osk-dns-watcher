@@ -13,7 +13,7 @@ set -eu
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 case ${1-} in
-run | validate | status | watch | accept | test-alert | init | doctor)
+run | validate | status | watch | accept | show | test-alert | init | doctor)
 	given=
 	for arg; do
 		case $arg in

@@ -31,6 +31,7 @@ const usage = `usage: osk-dns-watcher version [--json]
        osk-dns-watcher status --config <file> [--json]
        osk-dns-watcher watch --config <file> [--json]
        osk-dns-watcher accept --config <file> [--write <code>] [--json] <alert id>
+       osk-dns-watcher show --config <file> [--json] <alert id>
        osk-dns-watcher test-alert --config <file> [--json]
        osk-dns-watcher init --config <file> [--root-server <address>]... [--extra-range <prefix>]...
        osk-dns-watcher doctor --config <file> [--json]
@@ -85,6 +86,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cli.Status(rest, stdout, stderr)
 	case "accept":
 		return cli.Accept(rest, stdout, stderr)
+	case "show":
+		return cli.Show(rest, stdout, stderr)
 	case "watch", "test-alert":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()

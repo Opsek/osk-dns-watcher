@@ -16,7 +16,7 @@ osk-dns-watcher compares what the servers of your domains answer with your expec
 
 **Routes.** The routes to your nameservers and hosts are not watched. A route hijack is not seen.
 
-**Grouping.** Each check that finds a difference sends its own alert. One cause, such as replaced nameservers, sends one alert for each watched set that now differs.
+**Grouping.** Each check that finds a difference raises its own alert. One cause, such as replaced nameservers, raises one alert for each watched set that now differs. Slack puts the LOW and MEDIUM alerts of one domain that come within 60 seconds into one message, as [Several alerts of one domain](alerts.md#several-alerts-of-one-domain) describes. A webhook gets one message for each alert.
 
 ## Setup and trust
 
@@ -128,6 +128,7 @@ These limits hold when the config turns on the certificate logs.
 - After a restart, the count toward the alert of a failing check starts again.
 - If the service stops after it sends a message and before the answer comes, the next start sends that message again. A webhook gets the same `id`.
 - Slack shows a bounded view. A `CHANGED` message shows 12 lines and then `and N more lines`. A record set shows 6 records and then `and N more records`. A long line ends with ` [cut]`. A webhook body holds up to 200 lines of a `CHANGED` notice and the `value` of an alert, as [Webhooks](config.md#webhooks) describes. `check` shows what the servers give now.
+- A LOW or MEDIUM alert can reach Slack up to 60 seconds late. A HIGH or CRITICAL alert is never delayed. A webhook gets every message at once.
 - When you raise a channel's `min_severity` above the highest severity of an open alert, that channel misses the end of the alert.
 - The service gives up a message after 30 failed attempts, which take about 21 hours. It gives up at once on a 3xx or 4xx status other than 408 and 429.
 - After a give-up, the channel counts as failing, also when no message is pending. `status` exits with 1, and the heartbeat stops. This holds until the service delivers the next message to that channel. After you fix the cause, run `osk-dns-watcher test-alert` to prove the channel.
